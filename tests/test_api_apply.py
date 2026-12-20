@@ -1,0 +1,197 @@
+"""接口级测试（FastAPI TestClient）：/chat 自动分流、/chat/stream SSE、/apply 快照/清除、卡片内预检端点与错误码。
+
+全部使用内存存储与 Fake 组件，不依赖真实 LLM / Redis / 向量库 / 文件系统。
+"""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from policy_rag.agents.precheck_service import PrecheckError
+from policy_rag.api import main
+from policy_rag.apply.service import ApplyService
+from policy_rag.apply.store import ApplyStore
+from policy_rag.conversation import ConversationStore
+from policy_rag.models import Chunk, DocMeta
+
+HOUSEHOLD = "城市中等偏下收入住房困难家庭，家庭人均月收入 1800 元，无自有住房，本人办理，没有经办人代办"
+
+
+class FakeLLM:
+    def chat_json(self, system, user):
+        return {}
+
+
+class StubRetriever:
+    def retrieve(self, queries, **kwargs):
+        meta = DocMeta(doc_id="公租房申请_详版", title="公租房申请_详版")
+        texts = {
+            "chunk_003": "办理材料 承诺书 申请人自备 1份 必要 身份证 1份 必要",
+            "chunk_012": "常见问题 经办人必须提供授权委托书以证明其代理行为的合法性",
+            "chunk_006": "办理时限 法定办结 55个工作日 承诺办结时限 54个工作日 由户主向户口所在地街道办事处提交书面申请",
+            "chunk_007": "新就业人员 外来务工人员 向用人单位提交书面申请和相关材料",
+            "chunk_002": "受理条件 应当在家庭住房、收入和财产方面符合规定条件",
+            "chunk_000": "办理形式 窗口办理,网上办理",
+        }
+        return [
+            Chunk(chunk_id=f"公租房申请_详版#{cid}", doc_id=meta.doc_id, text=t, meta=meta, rerank_score=0.9)
+            for cid, t in texts.items()
+        ]
+
+
+class FakeRagGraph:
+    def invoke(self, initial):
+        return {
+            "answer": "RAG 回答：需提交承诺书和身份证 [1]",
+            "citations": [
+                {"index": 1, "chunk_id": "c1", "doc_id": "d1", "title": "公租房申请", "section": "办理材料", "snippet": "承诺书、身份证"}
+            ],
+            "reranked": [],
+            "grounded": True,
+            "confidence": 0.9,
+            "intent": "procedure",
+            "filters": {},
+            "rewritten_queries": ["公租房申请需要哪些材料"],
+            "refused": False,
+        }
+
+
+class FakePipeline:
+    graph = FakeRagGraph()
+
+
+class FakePrecheckService:
+    def __init__(self):
+        self.calls = []
+        self.cases = {}
+
+    def start(self, self_report, files):
+        if len(files) > 5:
+            raise PrecheckError("一次最多上传 5 份材料文件")
+        self.calls.append((self_report, files))
+        case = {
+            "case_id": "pc-test-1",
+            "status": "awaiting_review",
+            "needs_human_review": True,
+            "applicant_type": "城市中等偏下收入住房困难家庭",
+            "issues": [{"type": "missing_material", "severity": "high", "detail": "缺少必要材料：承诺书"}],
+            "final_report": None,
+        }
+        self.cases[case["case_id"]] = case
+        return case
+
+    def get_case(self, case_id):
+        return self.cases.get(case_id)
+
+    def resume(self, case_id, decision, comment=""):
+        case = self.cases[case_id]
+        case = dict(case)
+        case["status"] = "done"
+        case["final_report"] = {"status": "reviewed", "review": {"decision": decision, "comment": comment}}
+        self.cases[case_id] = case
+        return case
+
+
+@pytest.fixture
+def env(monkeypatch):
+    apply_svc = ApplyService(
+        SimpleNamespace(redis_url=None, redis_ttl_seconds=3600),
+        FakeLLM(),
+        StubRetriever(),
+        store=ApplyStore(None, ttl_seconds=3600),
+    )
+    precheck = FakePrecheckService()
+    monkeypatch.setattr(main, "_pipeline", FakePipeline())
+    monkeypatch.setattr(main, "_apply_service", apply_svc)
+    monkeypatch.setattr(main, "_precheck_service", precheck)
+    monkeypatch.setattr(main, "_conversations", ConversationStore(None))
+    return TestClient(main.app), apply_svc, precheck
+
+
+def test_chat_routes_apply_vs_qa_and_apply_state_api(env):
+    client, _, _ = env
+    r = client.post("/chat", json={"question": "我想申请公租房"})
+    assert r.status_code == 200
+    d = r.json()
+    cid = d["conversation_id"]
+    assert d["mode"] == "apply" and d["apply"]["status"] == "collecting"
+
+    d2 = client.post("/chat", json={"question": HOUSEHOLD, "conversation_id": cid}).json()
+    assert d2["mode"] == "apply" and d2["apply"]["status"] == "planned"
+
+    snap = client.get(f"/apply/{cid}").json()["apply"]
+    assert snap["status"] == "planned"
+    assert snap["slots"]["applicant_type"] == "城市中等偏下收入住房困难家庭"
+    assert len(snap["plan"]["materials"]) == 2
+
+    # 问句式表达仍走 RAG，不被办事意图劫持
+    qa = client.post("/chat", json={"question": "公租房申请需要哪些材料？", "conversation_id": cid}).json()
+    assert qa.get("mode") != "apply" and "RAG 回答" in qa["answer"]
+    # 有历史对话可恢复，且记录了 apply 轮次
+    conv = client.get(f"/conversations/{cid}").json()
+    assert conv["messages"][0]["mode"] == "apply"
+
+    assert client.delete(f"/apply/{cid}").json()["ok"] is True
+    assert client.get(f"/apply/{cid}").json()["apply"] is None
+
+
+def test_chat_stream_apply_emits_sse_events(env):
+    client, _, _ = env
+    r = client.post("/chat/stream", json={"question": "我想申请公租房"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+    events = [json.loads(line[5:].strip()) for line in r.text.splitlines() if line.startswith("data:")]
+    kinds = [e["type"] for e in events]
+    assert kinds[0] == "step" and "token" in kinds and kinds[-1] == "done"
+    done = events[-1]
+    assert done["mode"] == "apply" and done["apply"]["status"] == "collecting"
+    cid = done["conversation_id"]
+    # SSE 路径也会写对话历史
+    convs = client.get("/conversations").json()["conversations"]
+    assert any(c["conversation_id"] == cid for c in convs)
+
+
+def test_apply_precheck_endpoint_writes_case_id_and_reuses_review(env):
+    client, _, precheck = env
+    cid = client.post("/chat", json={"question": "我想申请公租房"}).json()["conversation_id"]
+    client.post("/chat", json={"question": HOUSEHOLD, "conversation_id": cid})
+
+    r = client.post(
+        f"/apply/{cid}/precheck",
+        files=[("files", ("身份证.txt", b"id-card-text", "text/plain"))],
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["case_id"] == "pc-test-1"
+    # 自述由服务端按当前槽位拼出，不信任前端传值
+    report, files = precheck.calls[-1]
+    assert "1800" in report and "本人办理" in report and files[0][0] == "身份证.txt"
+    # case_id 写回任务快照 → 刷新/恢复会话时可 GET /precheck/{id} 拉回结果
+    snap = client.get(f"/apply/{cid}").json()["apply"]
+    assert snap["precheck_case_id"] == "pc-test-1"
+    assert client.get("/precheck/pc-test-1").json()["status"] == "awaiting_review"
+
+    # 复核带备注
+    rev = client.post(
+        "/precheck/pc-test-1/review",
+        json={"decision": "needs_info", "comment": "请补授权委托书"},
+    )
+    assert rev.status_code == 200
+    assert rev.json()["final_report"]["review"] == {"decision": "needs_info", "comment": "请补授权委托书"}
+    assert client.get("/precheck/pc-test-1").json()["status"] == "done"
+
+    # 参数校验 / 错误映射
+    assert client.post(f"/apply/{cid}/precheck").status_code == 400          # 没传文件
+    assert client.post("/apply/unknown/precheck", files=[("files", ("a.txt", b"x", "text/plain"))]).status_code == 400
+    too_many = [("files", (f"f{i}.txt", b"x", "text/plain")) for i in range(6)]
+    assert client.post(f"/apply/{cid}/precheck", files=too_many).status_code == 400
+
+
+def test_precheck_api_maps_precheck_error_to_400(env):
+    client, _, _ = env
+    too_many = [("files", (f"f{i}.txt", b"x", "text/plain")) for i in range(6)]
+    r = client.post("/precheck", data={"self_report": "本人申请公租房"}, files=too_many)
+    assert r.status_code == 400
+    assert "最多上传 5 份" in r.json()["detail"]

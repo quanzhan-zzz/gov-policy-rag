@@ -26,10 +26,23 @@ ALLOWED_SUFFIXES = {".pdf", ".docx", ".html", ".htm", ".txt", ".md"}
 MAX_FILE_CHARS = 4000
 CASE_TTL = 24 * 3600
 CASE_PREFIX = "policyrag:precheck:"
+MAX_UPLOAD_FILES = 5                 # 一次预检最多上传 5 份材料
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 单个文件最大 10MB
 
 
 class PrecheckError(ValueError):
     """用户可读的预检错误（接口层转 4xx）。"""
+
+
+def validate_upload_files(files: list[tuple[str, bytes]]) -> None:
+    """上传限额校验：最多 5 份、单文件 ≤ 10MB（避免超大请求拖垮预检线程池）。"""
+    if len(files or []) > MAX_UPLOAD_FILES:
+        raise PrecheckError(f"一次最多上传 {MAX_UPLOAD_FILES} 份材料文件")
+    for name, data in files or []:
+        if data is not None and len(data) > MAX_UPLOAD_BYTES:
+            raise PrecheckError(
+                f"文件「{name}」超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 限制"
+            )
 
 
 class PrecheckService:
@@ -166,6 +179,7 @@ class PrecheckService:
     def start(self, self_report: str, files: list[tuple[str, bytes]]) -> dict:
         if not (self_report or "").strip() and not files:
             raise PrecheckError("请至少填写申请人自述，或上传一份材料文件")
+        validate_upload_files(files)
         case_id = uuid.uuid4().hex[:12]
         parsed = self._parse_files(files)
         initial = {

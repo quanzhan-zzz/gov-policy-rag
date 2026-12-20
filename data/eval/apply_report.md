@@ -1,21 +1,21 @@
 # 边聊边办（公租房申请）评测报告
 
-- 共 11 个场景，通过 **11/11**；总耗时 51.1s（真实 LLM + 混合检索）
+- 共 11 个场景，通过 **11/11**；总耗时 8.2s（真实 LLM + 混合检索）
 - 评测对象：`ApplyService`（槽位抽取 → 追问/方案 → 引用），脚本化用户逐轮发言；判定为确定性断言，不依赖 LLM 裁判
 
 | 场景 | 用例 | 结果 | 耗时 | 判定项 | 备注 |
 |---|---|---|---|---|---|
-| a01_first_turn | 首轮进入办事：一次列出 4 项缺失槽位 | ✅ | 1.9s | ✓mode=apply、✓status=collecting、✓缺 4 项、✓一次列全 4 项 | missing=['applicant_type', 'income', 'housing', 'contact_agent'] |
-| a02_household_plan | 户籍家庭：2 项材料 + 5 步路径 + 政策引用 | ✅ | 13.4s | ✓status=planned、✓材料=承诺书,身份证、✓办理路径 5 步(户籍家庭)、✓路径首步=户口所在地街道、✓政策引用 ≥5 条、✓引用编号有效、✓预检自述可直接复用、✓回复含材料与路径 | materials=['承诺书', '身份证'] citations=6 |
-| a03_agent_authorization | 经办人代办：自动加授权委托书，预检自述可复用 | ✅ | 4.4s | ✓材料含授权委托书、✓回复提示授权委托书、✓预检自述识别为有经办人 | materials=['承诺书', '身份证', '授权委托书'] |
-| a04_new_employment | 新就业人员：走「用人单位统一报送」路径 | ✅ | 3.8s | ✓类型=新就业人员、✓路径首步=向用人单位提交、✓含申报渠道提示、✓仅 2 项材料 | proc0=向用人单位提交书面申请和相关材料 |
-| a05_migrant_worker | 外来务工人员：走「用人单位统一报送」路径 | ✅ | 4.4s | ✓类型=外来务工人员、✓路径首步=向用人单位提交、✓status=planned | type=外来务工人员 |
-| a06_multi_turn_fill | 分两轮补槽位：缺 2 项 → 补齐后出方案 | ✅ | 7.4s | ✓第二轮只缺收入/住房、✓补齐后生成方案、✓方案含 2 项材料 | mid_missing=['housing', 'income'] |
-| a07_correction_replan | 改口纠错：槽位变更后方案重算且快照同步 | ✅ | 7.0s | ✓槽位被更正、✓方案按新类型重算、✓快照同步 | proc0=向用人单位提交书面申请和相关材料 |
-| a08_mid_task_qa | 办中问政策：分流 RAG，任务状态保留，可续办 | ✅ | 4.8s | ✓办中问政策 → 走 RAG、✓任务状态保留、✓补充信息 → 继续办事 | route_qa=qa snapshot=planned |
-| a09_cancel_reset | 退出办理：清空快照，可回到问答/重新发起 | ✅ | 2.6s | ✓status=cancelled、✓快照已清除、✓之后问政策走 RAG、✓之后可重新发起 |  |
+| a01_first_turn | 首轮进入办事：一次列出 4 项缺失槽位 | ✅ | 0.0s | ✓mode=apply、✓status=collecting、✓缺 4 项、✓一次列全 4 项 | missing=['applicant_type', 'income', 'housing', 'contact_agent'] |
+| a02_household_plan | 户籍家庭：2 项材料 + 5 步路径 + 政策引用 | ✅ | 8.2s | ✓status=planned、✓材料=承诺书,身份证、✓办理路径 5 步(户籍家庭)、✓路径首步=户口所在地街道、✓政策引用 ≥5 条、✓引用编号有效、✓预检自述可直接复用、✓回复含材料与路径 | materials=['承诺书', '身份证'] citations=6 |
+| a03_agent_authorization | 经办人代办：自动加授权委托书，预检自述可复用 | ✅ | 0.0s | ✓材料含授权委托书、✓回复提示授权委托书、✓预检自述识别为有经办人 | materials=['承诺书', '身份证', '授权委托书'] |
+| a04_new_employment | 新就业人员：走「用人单位统一报送」路径 | ✅ | 0.0s | ✓类型=新就业人员、✓路径首步=向用人单位提交、✓含申报渠道提示、✓仅 2 项材料 | proc0=向用人单位提交书面申请和相关材料 |
+| a05_migrant_worker | 外来务工人员：走「用人单位统一报送」路径 | ✅ | 0.0s | ✓类型=外来务工人员、✓路径首步=向用人单位提交、✓status=planned | type=外来务工人员 |
+| a06_multi_turn_fill | 分两轮补槽位：缺 2 项 → 补齐后出方案 | ✅ | 0.0s | ✓第二轮只缺收入/住房、✓补齐后生成方案、✓方案含 2 项材料 | mid_missing=['housing', 'income'] |
+| a07_correction_replan | 改口纠错：槽位变更后方案重算且快照同步 | ✅ | 0.0s | ✓槽位被更正、✓方案按新类型重算、✓快照同步 | proc0=向用人单位提交书面申请和相关材料 |
+| a08_mid_task_qa | 办中问政策：分流 RAG，任务状态保留，可续办 | ✅ | 0.0s | ✓办中问政策 → 走 RAG、✓任务状态保留、✓补充信息 → 继续办事 | route_qa=qa snapshot=planned |
+| a09_cancel_reset | 退出办理：清空快照，可回到问答/重新发起 | ✅ | 0.0s | ✓status=cancelled、✓快照已清除、✓之后问政策走 RAG、✓之后可重新发起 |  |
 | a10_route_guard | 路由防误劫持：问题式表达不进入办事 | ✅ | 0.0s | ✓我想申请公租房 → apply、✓帮我办理一下公租房申请 → apply、✓公租房怎么申请 → qa、✓我想咨询公租房怎么申请 → qa、✓公租房申请需要哪些材料？ → qa、✓我要办居住证(未接入) → qa | 纯规则，无 LLM 调用 |
-| a11_stream_events | 流式事件：step → token → done 协议 | ✅ | 1.5s | ✓首事件=step、✓含 extract/ask 步骤、✓有 token 事件、✓done.mode=apply、✓done 带 conversation_id | events=['step', 'step', 'token', 'done'] |
+| a11_stream_events | 流式事件：step → token → done 协议 | ✅ | 0.0s | ✓首事件=step、✓含 extract/ask 步骤、✓有 token 事件、✓done.mode=apply、✓done 带 conversation_id | events=['step', 'step', 'token', 'done'] |
 
 ## 未通过明细
 

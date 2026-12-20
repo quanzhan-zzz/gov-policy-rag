@@ -2,7 +2,16 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from policy_rag.agents.precheck_nodes import mentions_contact_agent
+from policy_rag.agents.precheck_service import (
+    MAX_UPLOAD_BYTES,
+    MAX_UPLOAD_FILES,
+    PrecheckError,
+    PrecheckService,
+    validate_upload_files,
+)
 from policy_rag.apply.nodes import precheck_text, rule_slots
 from policy_rag.apply.service import ApplyService
 from policy_rag.apply.store import ApplyStore
@@ -27,7 +36,11 @@ class FakeLLM:
 class StubRetriever:
     """返回 7 个真实政策分块特征的 Chunk（覆盖引用映射的全部需求）。"""
 
+    def __init__(self):
+        self.calls = 0
+
     def retrieve(self, queries, **kwargs):
+        self.calls += 1
         meta = DocMeta(doc_id="公租房申请_详版", title="公租房申请_详版")
         texts = {
             "chunk_003": "办理材料 序号 材料名称 1 承诺书 申请人自备 1份 必要 2 身份证 申请人自备 1份 必要",
@@ -146,7 +159,7 @@ def test_llm_can_fill_slot_that_rules_miss():
     svc.run(CONV, "我想申请公租房")
     out = svc.run(CONV, "刚毕业在本地工作，月收入 5000 元，无房，本人办")
     assert out["apply"]["slots"][0]["value"] == "新就业人员"
-    assert llm.calls >= 2
+    assert llm.calls == 1  # 第一轮「我想申请公租房」走规则快速通道；第二轮因「刚毕业」这个软线索才调 LLM
 
 
 # ---------------- 取消 / 路由 ----------------
@@ -201,3 +214,71 @@ def test_apply_store_memory_roundtrip():
     assert snap["slots"]["income"] == "1800元/月" and snap["updated_at"] > 0
     store.clear("c1")
     assert store.get("c1") is None
+
+
+# ---------------- 优化 1：规则快速通道 + 引用缓存 ----------------
+HOUSEHOLD_TEXT = "城市中等偏下收入住房困难家庭，家庭人均月收入 1800 元，无自有住房，本人办理，没有经办人代办"
+
+
+def test_rule_fast_path_skips_llm_for_common_answers():
+    llm = FakeLLM()
+    svc = make_service(llm=llm)
+    out1 = svc.run(CONV, "我想申请公租房，帮我边聊边办")
+    assert out1["apply"]["status"] == "collecting" and llm.calls == 0
+    out2 = svc.run(CONV, HOUSEHOLD_TEXT)
+    assert out2["apply"]["status"] == "planned" and llm.calls == 0
+    out3 = svc.run(CONV, "好的，谢谢")
+    assert out3["apply"]["status"] == "planned" and llm.calls == 0
+    assert svc.snapshot(CONV)["status"] == "planned"
+
+
+def test_citations_cached_across_plans_and_invalidated_on_change():
+    retriever = StubRetriever()
+    svc = make_service(retriever=retriever)
+    svc.run(CONV, "我想申请公租房")
+    out = svc.run(CONV, HOUSEHOLD_TEXT)
+    assert out["apply"]["status"] == "planned"
+    assert retriever.calls == 1
+    assert svc.nodes.cite_cache_misses == 1 and svc.nodes.cite_cache_hits == 0
+    # 改口 → 方案重算，但 6 个政策分块引用命中缓存，不再检索
+    svc.run(CONV, "不对，我是新就业人员")
+    assert retriever.calls == 1
+    assert svc.nodes.cite_cache_hits == 1
+    # 知识库变化 → 主动失效 → 下次方案重算重新检索
+    svc.invalidate_caches()
+    svc.run(CONV, "月收入 2000 元")
+    assert retriever.calls == 2
+
+
+# ---------------- 优化 2：预检 case_id 写回快照 ----------------
+def test_precheck_case_id_survives_reply_and_clears_on_change():
+    svc = make_service()
+    svc.run(CONV, "我想申请公租房")
+    svc.run(CONV, HOUSEHOLD_TEXT)
+    svc.attach_precheck(CONV, "pc-123")
+    assert svc.snapshot(CONV)["precheck_case_id"] == "pc-123"
+    # 「好的，谢谢」没有新信息 → 方案不变 → 保留预检 case
+    out = svc.run(CONV, "好的，谢谢")
+    assert out["apply"]["status"] == "planned"
+    assert svc.snapshot(CONV)["precheck_case_id"] == "pc-123"
+    # 槽位改变 → 方案重算 → 旧预检作废
+    svc.run(CONV, "月收入 2000 元")
+    assert "precheck_case_id" not in svc.snapshot(CONV)
+
+
+# ---------------- 优化 3：上传限额 ----------------
+def test_upload_limits():
+    validate_upload_files([("a.txt", b"x")] * MAX_UPLOAD_FILES)       # 恰好 5 份：通过
+    validate_upload_files([("big.txt", b"x" * MAX_UPLOAD_BYTES)])      # 恰好 10MB：通过
+    with pytest.raises(PrecheckError) as ei:
+        validate_upload_files([("a.txt", b"x")] * (MAX_UPLOAD_FILES + 1))
+    assert "最多上传 5 份" in str(ei.value)
+    with pytest.raises(PrecheckError) as ei2:
+        validate_upload_files([("big.txt", b"x" * (MAX_UPLOAD_BYTES + 1))])
+    assert "10MB" in str(ei2.value)
+    # PrecheckService.start 入口确实先做限额校验（dummy 对象在超限时不会被访问）
+    dummy = SimpleNamespace()
+    with pytest.raises(PrecheckError):
+        PrecheckService.start(dummy, "自述", [("a.txt", b"x")] * (MAX_UPLOAD_FILES + 1))
+    with pytest.raises(PrecheckError):
+        PrecheckService.start(dummy, "自述", [("big.txt", b"x" * (MAX_UPLOAD_BYTES + 1))])

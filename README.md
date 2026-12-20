@@ -33,10 +33,10 @@ src/policy_rag/
 ├── graph/               # LangGraph: state / nodes / builder
 ├── apply/               # 边聊边办（对话式办事引导，见下文）
 │   ├── state.py             # ApplyState / 槽位定义（必填 4 项 + 选填户籍）
-│   ├── nodes.py             # 规则+LLM 槽位抽取 / 一次追问 / 规则生成方案 + 政策引用
+│   ├── nodes.py             # 规则+LLM 槽位抽取（LLM 快速通道）/ 一次追问 / 规则生成方案 + 引用缓存
 │   ├── builder.py           # LangGraph：extract → ask / plan / reply / cancel
 │   ├── store.py             # ApplyStore：任务快照（Redis，TTL 7 天；不可用退内存）
-│   └── service.py           # 意图路由（问答 ↔ 办事）+ 流式事件
+│   └── service.py           # 意图路由（问答 ↔ 办事）+ 流式事件 + 预检 case 写回快照
 ├── agents/              # 办事材料预检 Multi-Agent（见下文）
 │   ├── precheck_state.py    # PrecheckState / MAX_AGENT_STEPS=10 / Agent 标签
 │   ├── precheck_nodes.py    # supervisor + material/policy/consistency/report Agent + human_review(interrupt) + finalize
@@ -48,7 +48,7 @@ src/policy_rag/
 ├── llm_cache.py         # LLMCache：normalize/rewrite 的 LLM JSON 缓存（Redis，TTL 24h；不可用退内存）
 ├── job_store.py         # JobStore：上传任务状态（Redis HASH，TTL 24h；不可用退内存）
 └── api/
-    ├── main.py          # FastAPI：/chat /chat/stream（自动路由问答/办事）/apply /precheck /documents*（含 jobs 进度、详情）
+    ├── main.py          # FastAPI：/chat /chat/stream（自动路由问答/办事）/apply（含卡片内预检）/precheck /documents*
     └── static/index.html  # 单文件前端（对话 + 边聊边办卡片 + 知识库抽屉 + 检索校验面板）
 scripts/
 ├── ingest.py            # 入库脚本（--dry-run 只分块）
@@ -56,7 +56,7 @@ scripts/
 ├── run_ablation.py      # 6 组消融实验 → data/eval/ablation/summary.md
 ├── run_precheck_eval.py # 预检 Multi-Agent 10 case 评测 → data/eval/precheck_report.md
 └── run_apply_eval.py    # 边聊边办 11 场景评测 → data/eval/apply_report.md
-tests/                   # pytest 38 个用例（图/分块/检索/会话/缓存/预检图/边聊边办）
+tests/                   # pytest 46 个用例（图/分块/检索/会话/缓存/预检图/边聊边办/接口级 TestClient）
 data/
 ├── raw/                 # 放公开政策文件（pdf/docx/html/txt）
 ├── processed/           # chunks.jsonl / bm25.pkl（自动生成）
@@ -108,7 +108,7 @@ Redis 里用到的 key（TTL 见 `.env` 的 `REDIS_TTL_SECONDS` / `JOB_TTL_SECON
 | Key | 结构 | 内容 | 默认 TTL |
 |---|---|---|---|
 | `policyrag:conv:{conversation_id}` | LIST（JSON 轮次，`LTRIM` 保留最近 6 轮） | 多轮会话历史（追问改写用）；**服务重启不丢** | 7 天 |
-| `policyrag:apply:{conversation_id}` | STRING（JSON） | 边聊边办任务快照：`status / slots / plan`（每轮作为输入喂回办事图） | 7 天 |
+| `policyrag:apply:{conversation_id}` | STRING（JSON） | 边聊边办任务快照：`status / slots / plan / precheck_case_id`（每轮作为输入喂回办事图；预检结果写回后可刷新恢复） | 7 天 |
 | `policyrag:job:{job_id}` | HASH | 上传任务 `status / progress / message / result / error` | 24 小时 |
 | `policyrag:convfull:{conversation_id}` | LIST（完整轮次 JSON） | 对话历史界面恢复用（含引用/chunks/意图/耗时） | 7 天 |
 | `policyrag:convmeta:{id}` + `policyrag:convidx` | HASH + ZSET（score=updated_at） | 会话标题/时间/轮数 + 历史列表排序索引 | 7 天 |
@@ -163,7 +163,7 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 - **处理过程**：节点完成推 `step` 事件（意图识别 → 查询改写 → 混合检索 → 相关性重排 → 生成回答 → 依据校验），气泡上方可展开；右侧「检索与校验」面板同步显示意图/过滤条件/改写查询/重排分数/grounded/耗时
 - **回答与引用**：`[1][2]` 可点击定位到「参考来源」卡片
 - **对话历史侧栏**：左栏 `＋ 新对话` + 历史会话列表（截图见下）
-- **边聊边办**（同一个输入框，无需切页面；示例 chip 或输入「我想申请公租房」）：进入办事任务 → 一次列出缺失槽位 → 补齐后生成**材料清单 / 办理路径 / 条件核对提示 / 时限 / 政策原文引用**的办事方案卡片 → 在卡片内直接上传材料调用 Multi-Agent 预检（结果渲染在卡片里，可人工复核）→ 可随时改口纠错（「其实我是新就业人员」）、问政策（临时走 RAG，任务保留）或说「不办了」退出（截图见下）
+- **边聊边办**（同一个输入框，无需切页面；示例 chip 或输入「我想申请公租房」）：进入办事任务 → 一次列出缺失槽位 → 补齐后生成**材料清单 / 办理路径 / 条件核对提示 / 时限 / 政策原文引用**的办事方案卡片 → 在卡片内直接上传材料（≤5 份、单文件 ≤10MB）调用 Multi-Agent 预检（结果渲染在卡片里，可填复核备注后「通过 / 需补正材料 / 退回」；**预检结果与复核结论写回任务快照，刷新页面自动恢复**）→ 可随时改口纠错（「其实我是新就业人员」）、问政策（临时走 RAG，任务保留）或说「不办了」退出（截图见下）
 - **办事材料预检**（右上角「材料预检」或 `/#precheck`，也可从边聊边办卡片内触发）：填写申请人自述 + 多选上传材料（PDF/DOCX/HTML/TXT/MD）→ 调 `POST /precheck` 跑 Multi-Agent 图 → 展示结论、材料清单（✓/✕ + 文件名）、申请条件（政策原文）、问题清单、下一步与引用；`awaiting_review` 时出现「通过 / 需补材料 / 驳回」+ 备注，提交后调 `POST /precheck/{id}/review` 恢复图并刷新为 `reviewed`（截图见下）
 - **知识库抽屉**（右上角「知识库」或 `/#kb`）：
   - **上传后台化 + 进度条**：`POST /documents/upload` 校验后立即返回 `202 + job_id`；解析 → 分块 → 分批本地向量化 → pgvector → 重建 BM25 在后台线程执行并上报 `progress/message`；前端每 350ms 轮询 `GET /documents/jobs/{job_id}` 显示进度条（保存 → 解析 → 分块 → 向量化 n/N → 写向量库 → 重建 BM25）
@@ -180,14 +180,15 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 | GET | `/conversations` | 对话历史列表（按更新时间倒序：`conversation_id / title / turns / updated_at`） |
 | GET | `/conversations/{id}` | 会话详情：完整轮次（question + answer + citations + chunks + intent + latency_ms …），刷新后恢复界面用 |
 | DELETE | `/conversations/{id}` | 删除一条对话历史（短历史 + 完整轮次 + 元数据 + 索引） |
-| GET | `/apply/{conversation_id}` | 当前会话的办事任务快照（`status / slots / plan`）；没有则 `{"apply": null}` |
+| GET | `/apply/{conversation_id}` | 当前会话的办事任务快照（`status / slots / plan / precheck_case_id`）；没有则 `{"apply": null}` |
 | DELETE | `/apply/{conversation_id}` | 清除/退出当前办事任务 |
+| POST | `/apply/{conversation_id}/precheck` | 边聊边办卡片内预检：multipart 多个 `files`（≤5 份、单文件 ≤10MB）；服务端按任务槽位拼自述跑预检，并把 `case_id` 写回快照 `precheck_case_id`，返回同 `/precheck` |
 | GET | `/documents` | 文档列表（doc_id、标题、元数据、分块数） |
 | POST | `/documents/upload` | multipart：`file` + 可选 `title/doc_number/region/effective_date/expiry_date`；返回 `202 {job_id, status}` |
 | GET | `/documents/jobs/{job_id}` | 上传任务：`status`(queued/running/done/error)、`progress`(0-100)、`message`、`result`/`error` |
 | GET | `/documents/{doc_id}` | 文档详情 + 全部 chunk（按顺序） |
 | DELETE | `/documents/{doc_id}` | 删除全部 chunk + 上传文件 + 重建 BM25 |
-| POST | `/precheck` | multipart：`self_report` + 多个 `files`；同步跑 Multi-Agent 预检图，返回 `case_id / status(awaiting_review\|done) / report / final_report / issues / trace` |
+| POST | `/precheck` | multipart：`self_report` + 多个 `files`（≤5 份、单文件 ≤10MB）；同步跑 Multi-Agent 预检图，返回 `case_id / status(awaiting_review\|done) / report / final_report / issues / trace` |
 | GET | `/precheck/{case_id}` | 查询预检单（Redis，TTL 24h） |
 | POST | `/precheck/{case_id}/review` | 人工复核：body `{decision: approve\|needs_info\|reject, comment?}`；`Command(resume=...)` 恢复图，返回最终报告（`final_report.status=reviewed`） |
 
@@ -236,22 +237,33 @@ flowchart TD
 - **路由不劫持问答**：规则路由（0 额外 LLM 调用）——只有「第一人称 + 公租房 + 非问句」才进办事（如「我想申请公租房」「帮我办理一下公租房申请」）；「公租房怎么申请」「公租房申请需要哪些材料？」仍走 RAG，未接入的其他事项（如「我要办居住证」）也不劫持。
 - **办中问政策不丢任务**：办事进行中问「公租房申请需要哪些材料？」→ 临时走 RAG 回答，任务快照保留；补充「家庭人均月收入 2000 元」自动续办。
 - **一次问全，不一问一答**：缺失槽位一次列出（4 个必填），并给一条可照抄的示例回复；目标 2–3 轮内出方案。
-- **规则优先 + LLM 补口语**：槽位抽取规则处理否定句（「无经办人代办」≠ 有经办人）、改口（「不是新就业，是外来务工」取最后一次肯定类型）与「公租房」≠「租房」的误匹配；LLM 只补规则覆盖不到的口语表达，失败时纯规则也能跑。
+- **规则优先 + LLM 快速通道**：槽位抽取规则处理否定句（「无经办人代办」≠ 有经办人）、改口（「不是新就业，是外来务工」取最后一次肯定类型）与「公租房」≠「租房」的误匹配；**常见回答 / 纯发起指令 / 社交句直接走规则快速通道，不调 LLM**，只有出现规则覆盖不到的口语线索（如「刚毕业」）才交给 LLM 兜底；LLM 失败时纯规则也能跑。
 - **方案不让 LLM 编**：材料 / 路径 / 时限全部由政策原文规则生成：户籍家庭 5 步路径（户主向户口所在地街道提交 → 初审公示 → 住保审核住房 → 民政审核收入 → 公示登记）；新就业/外来务工 4 步（向用人单位提交 → 单位审核统一报送 → 15 个工作日审核 → 公示登记通知单位）；经办人代办自动加「授权委托书」。引用由 `HybridRetriever`（bge-small + BM25 RRF + bge-reranker）检出的 6 个政策分块映射为 `[1]`–`[6]`。
 - **资格结论不越权**：收入线、住房困难标准、家庭财产标准由当地政府公布，知识库未收录 → 卡片只给「条件核对提示 · 需窗口核定」，不输出「符合/不符合」。
-- **任务状态可持久化**：每轮执行 LangGraph `extract → ask / plan / reply / cancel`；`slots / plan / status` 存 Redis `policyrag:apply:{conversation_id}`（TTL 7 天，Redis 不可用退内存）并在下一轮作为输入传回图 → 服务重启、多 worker 也能续办（不依赖进程内 checkpoint）。
-- **与预检衔接**：卡片按清单上传材料 → 调现有 `POST /precheck`（自述由槽位拼成，经办人/收入/住房信息自动带入）→ 预检结果（含人工复核按钮）渲染在卡片内。
-- **前端可恢复**：`done` 带 `mode=apply` 与 `apply` 卡片（槽位/方案/引用）；会话历史恢复时按同一渲染函数还原卡片，右侧 inspector 切为办事视图。
+- **任务状态可持久化**：每轮执行 LangGraph `extract → ask / plan / reply / cancel`；`slots / plan / status / precheck_case_id` 存 Redis `policyrag:apply:{conversation_id}`（TTL 7 天，Redis 不可用退内存）并在下一轮作为输入传回图 → 服务重启、多 worker 也能续办（不依赖进程内 checkpoint）。槽位/方案变化时旧预检自动作废。
+- **方案引用缓存**：6 个政策分块的检索+重排结果只依赖知识库内容 → 在进程内按 TTL 缓存（`cite_cache_hits/misses` 可观测），知识库文档上传/删除时通过 `DocumentService.on_change → ApplyService.invalidate_caches()` 主动失效。
+- **与预检衔接**：卡片按清单上传材料 → 调 `POST /apply/{conversation_id}/precheck`（服务端用当前槽位拼自述，经办人/收入/住房信息自动带入）→ 预检结果（含人工复核备注与三选一按钮）渲染在卡片内；`case_id` 写回任务快照。
+- **前端可恢复**：`done` 带 `mode=apply` 与 `apply` 卡片（槽位/方案/引用）；会话历史恢复时按同一渲染函数还原卡片，并按快照里的 `precheck_case_id` 自动 `GET /precheck/{id}` 拉回上次预检 / 复核结论（顺带修复了初始化时新会话 id 覆盖 `localStorage` 导致刷新不恢复会话的 bug）。
+- **上传限额**：前端提示 + 服务端双重校验 —— 一次最多 5 份材料、单文件 ≤10MB（`validate_upload_files`，超限返回 400）。
+
+延迟优化（本机同一网关实测，`/chat` 单轮 `latency_ms`）：
+
+| 场景 | 优化前 | 优化后 |
+|---|---|---|
+| 首轮进入办事（collecting 追问） | 1.93s（每轮先调 LLM 抽槽） | **25ms**（规则快速通道，0 次 LLM） |
+| 出方案（引用缓存 miss：规则抽槽 + 首次检索 6 个政策分块） | 5.48s | **2.74s** |
+| 改口重算 / 新会话出方案（引用缓存 hit） | 仍需检索 + LLM | **3.5ms / 2.7ms** |
+| 11 场景评测总耗时（含首次加载本地模型 ~8s） | 51.1s | **8.2s** |
 
 评测：`.venv/bin/python scripts/run_apply_eval.py` → `data/eval/apply_report.md`（11 场景，脚本化用户逐轮发言，确定性断言）
 
 | 指标 | 值 |
 |---|---|
 | 场景通过 | **11/11** |
-| 总耗时 | 51.1s（真实 LLM + 混合检索） |
+| 总耗时 | 8.2s（真实 LLM + 混合检索，其中 ~8s 为首次加载本地模型） |
 | 覆盖场景 | 首轮一次问全 / 户籍家庭 2 材料 5 步路径 6 引用 / 经办人代办加授权委托书 / 新就业与外来务工「用人单位统一报送」/ 分两轮补槽 / 改口重算 / 办中问政策保留任务 / 退出清空 / 路由防误劫持 / 流式事件 |
 
-> 局限：只接入了「公租房申请」一个事项（其他事项仍走政策问答）；槽位 5 个，尚未采集家庭成员数、住房面积等更细字段；11 个场景是脚本化小样本，不代表真实用户泛化；卡片内的预检结果暂不写回对话历史（刷新后需重新上传）。
+> 局限：只接入了「公租房申请」一个事项（其他事项仍走政策问答）；槽位 5 个，尚未采集家庭成员数、住房面积等更细字段；11 个场景是脚本化小样本，不代表真实用户泛化；预检单 TTL 24h，过期后恢复会话不再展示上次预检结果（需重新上传）；引用缓存为进程内缓存，多 worker 各自一份（文档变更由各 worker 的 `on_change` / TTL 失效）。
 
 ## 办事材料预检（Multi-Agent 编排）
 
@@ -435,7 +447,8 @@ flowchart TD
 - **多 Agent 不等于放羊**：Supervisor 的候选集/步数上限/非法回退都是代码约束，LLM 只在候选中做规划；高风险结论用规则兜底，LLM 负责抽取与润色。
 - **人工复核用 interrupt 而不是轮询标记**：图在 `human_review` 节点原地挂起，复核接口用 `Command(resume=...)` 把人工决定送回图，状态机只有一条执行路径。
 - **边聊边办是外壳升级，不是推倒问答**：路由把办事意图分流到办事图，问题式表达仍走 RAG（31 题评测不受影响）；预检作为办事流程里的一个工具复用，而不是另起一套。
-- **槽位/方案状态进 Redis 而不是靠会话临时变量**：`policyrag:apply:{conversation_id}` 保存 `slots / plan / status`，每轮喂回 LangGraph，服务重启仍能续办。
+- **槽位/方案/预检状态进 Redis 而不是靠会话临时变量**：`policyrag:apply:{conversation_id}` 保存 `slots / plan / status / precheck_case_id`，每轮喂回 LangGraph，服务重启仍能续办、刷新可恢复预检结果。
+- **热点计算走缓存、规则能定的不调 LLM**：方案引用 6 个分块与用户无关 → 进程内 TTL 缓存 + 文档变更回调失效；槽位抽取规则优先，纯发起指令/常见回答/社交句不调 LLM（首轮 1.93s → 25ms）。
 
 ## Roadmap
 
@@ -459,7 +472,9 @@ flowchart TD
 - [x] 边聊边办（公租房）MVP：意图路由 + 槽位抽取 + 办事方案卡片 + 卡片内预检入口
 - [x] 边聊边办评测 11 场景（`data/eval/apply_report.md`，11/11）
 - [ ] 边聊边办扩展更多事项（槽位/规则/政策源配置化）
-- [ ] 预检结果写回办事任务快照（刷新可恢复）+ 家庭成员数/住房面积等细字段
+- [x] 边聊边办优化：规则快速通道（跳过 LLM）+ 方案引用缓存（文档变更自动失效）+ 预检结果写回快照（刷新可恢复）+ 复核备注 + 上传限额（5 份 / 10MB）
+- [x] 接口级测试（FastAPI TestClient：路由 / SSE / 预检写回 / 限额）+ 修复初始化覆盖 localStorage 导致刷新不恢复会话的 bug
+- [ ] 家庭成员数 / 住房面积等细字段
 - [ ] 预检 checkpoint 外置（Redis/Postgres checkpointer，支持服务重启后续审）
 - [ ] 预检 OCR（扫描件）+ 扩充真实材料评测集
 - [ ] Langfuse tracing 接入

@@ -8,6 +8,7 @@
 
 import json
 import re
+import time
 from typing import Any
 
 from policy_rag.apply.state import (
@@ -135,6 +136,41 @@ def _rule_hukou(text: str) -> str:
     return ""
 
 
+# 「好的/谢谢」这类没有新信息的回复：不调 LLM（保持方案不变，直接重申卡片）
+_SOCIAL_RE = re.compile(
+    r"^(好的?|好滴|好嘞|嗯+|哦+|知道了|明白了|收到|谢谢(你)?|感谢|行|可以|ok|okay)[。.!！~～\s]*$",
+    re.I,
+)
+# 规则抽到槽位后，若句子里还有这些「规则覆盖不到的口语线索」，仍交给 LLM 兜底
+_SOFT_CUE_RE = re.compile(
+    r"(毕业|刚工作|上班|打工|退休|失业|创业|个体|困难户|新市民|外地人|本地人|"
+    r"人才引进|落户|收入不高|收入较低|收入低|几千)"
+)
+# 规则没抽到槽位时，只有句子里出现槽位线索才需要 LLM（「我想申请公租房」这类纯发起指令直接快速通过）
+_ANY_SLOT_CUE_RE = re.compile(
+    r"(户籍|户口|新就业|外来务工|务工|中等偏下|住房困难|低收入|低保|"
+    r"经办人|代办|委托|本人办|自己办|亲自|无房|有房|自有住房|(?<!公)租房|借住|"
+    r"收入\s*\d|\d+\s*(元|块|万|千)|毕业|刚工作|上班|打工|退休|失业|创业|个体)"
+)
+
+
+def needs_llm_extract(message: str, rule: dict[str, str], rule_intent: str) -> bool:
+    """槽位抽取的 LLM 快速通道：常见回答/纯指令/社交句只用规则，省掉一次 LLM 往返。
+
+    仍会调 LLM 的两类情况：
+    - 规则已抽到槽位，但句子里有规则覆盖不到的口语线索（如「刚毕业」可能隐含申请人类型）；
+    - 规则没抽到槽位，但句子里有槽位线索（交给 LLM 兜底口语表达）。
+    """
+    msg = (message or "").strip()
+    if not msg or rule_intent:
+        return False
+    if _SOCIAL_RE.match(msg):
+        return False
+    if rule:
+        return bool(_SOFT_CUE_RE.search(msg))
+    return bool(_ANY_SLOT_CUE_RE.search(msg))
+
+
 def rule_slots(message: str) -> dict[str, str]:
     """纯规则的槽位抽取（LLM 失败/未配置时也能工作）。只返回抽到的键。"""
     out: dict[str, str] = {}
@@ -249,26 +285,44 @@ def precheck_text(slots: dict[str, str]) -> str:
 
 
 class ApplyNodes:
-    def __init__(self, llm: LLMClient, retriever: HybridRetriever | None = None):
+    def __init__(
+        self,
+        llm: LLMClient,
+        retriever: HybridRetriever | None = None,
+        cite_cache_ttl: float = 600.0,
+    ):
         self.llm = llm
         self.retriever = retriever
+        # 方案引用只依赖知识库内容（与用户槽位无关）→ 缓存 6 个政策分块映射，避免每次 plan 重跑 5 路检索
+        self._cite_cache: tuple[float, list[dict], dict[str, list[int]]] | None = None
+        self.cite_cache_ttl = float(cite_cache_ttl)
+        self.cite_cache_hits = 0
+        self.cite_cache_misses = 0
+
+    def invalidate_citations(self) -> None:
+        """知识库文档变化（上传/删除）后调用，让引用缓存失效。"""
+        self._cite_cache = None
 
     # ---------- 1. 槽位抽取 ----------
     def extract(self, state: dict) -> dict:
         message = (state.get("message") or "").strip()
         prev_slots = dict(state.get("slots") or {})
+        rule_intent = _rule_intent(message)
+        rule = rule_slots(message)
 
         data: dict = {}
-        try:
-            user = (
-                "【已收集槽位】" + json.dumps(prev_slots, ensure_ascii=False) + "\n"
-                "【用户最新消息】" + message
-            )
-            data = self.llm.chat_json(prompts.APPLY_SLOT_SYSTEM, user) or {}
-        except Exception:
-            data = {}
+        llm_used = False
+        if needs_llm_extract(message, rule, rule_intent):
+            try:
+                user = (
+                    "【已收集槽位】" + json.dumps(prev_slots, ensure_ascii=False) + "\n"
+                    "【用户最新消息】" + message
+                )
+                data = self.llm.chat_json(prompts.APPLY_SLOT_SYSTEM, user) or {}
+                llm_used = True
+            except Exception:
+                data = {}
 
-        rule_intent = _rule_intent(message)
         llm_intent = str(data.get("intent") or "").strip()
         intent = rule_intent or (llm_intent if llm_intent in {"continue", "restart", "cancel"} else "continue")
 
@@ -283,7 +337,6 @@ class ApplyNodes:
 
         base = {} if intent == "restart" else prev_slots
         llm_slots = data.get("slots") if isinstance(data.get("slots"), dict) else {}
-        rule = rule_slots(message)
         merged = dict(base)
         for key in SLOT_ORDER:
             # 规则优先（显式关键词最可靠），LLM 补规则没覆盖到的表达
@@ -300,6 +353,7 @@ class ApplyNodes:
             "slots": merged,
             "missing": missing,
             "plan": plan,
+            "llm_used": llm_used,
             "status": "collecting" if missing else ("planned" if plan else "collecting"),
         }
 
@@ -375,9 +429,23 @@ class ApplyNodes:
 
     # ---------------- 方案构建 ----------------
     def _collect_citations(self) -> tuple[list[dict], dict[str, list[int]]]:
-        """检索政策原文并映射到引用编号：返回 (citations, {需求: [ref,...]})。"""
+        """检索政策原文并映射到引用编号：返回 (citations, {需求: [ref,...]})。
+
+        结果只依赖知识库内容（同一事项的 6 个政策分块固定），因此带 TTL 缓存；
+        文档上传/删除由 ApplyService.invalidate_caches() 主动失效。
+        """
         if self.retriever is None:
             return [], {}
+        now = time.time()
+        if self._cite_cache is not None:
+            ts, cached_citations, cached_refs = self._cite_cache
+            if now - ts < self.cite_cache_ttl:
+                self.cite_cache_hits += 1
+                return (
+                    [dict(c) for c in cached_citations],
+                    {k: list(v) for k, v in cached_refs.items()},
+                )
+        self.cite_cache_misses += 1
         queries = [
             "公租房申请 办理材料 承诺书 身份证",
             "公租房申请 受理条件 家庭住房 收入 财产",
@@ -422,6 +490,11 @@ class ApplyNodes:
                     ref_of[c.chunk_id] = len(citations)
                 refs[need] = [ref_of[c.chunk_id]]
                 break
+        self._cite_cache = (
+            now,
+            [dict(c) for c in citations],
+            {k: list(v) for k, v in refs.items()},
+        )
         return citations, refs
 
     def _build_plan(self, slots: dict[str, str]) -> dict:

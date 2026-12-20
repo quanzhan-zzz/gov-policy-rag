@@ -66,6 +66,7 @@ class DocumentService:
         self.bm25 = bm25
         self._lock = threading.Lock()
         self._pending_lock = threading.Lock()
+        self.on_change = None  # 可选回调：文档入库/删除成功后通知（如让办事方案引用缓存失效）
         self._pending: dict[str, tuple[str, str, bytes, dict]] = {}
         # 任务状态放 Redis（TTL 24h，多 worker 共享）；Redis 不可用时 JobStore 自动用内存
         self.jobs = job_store or JobStore(
@@ -121,6 +122,14 @@ class DocumentService:
     def get_job(self, job_id: str) -> dict | None:
         return self.jobs.get(job_id)
 
+    def _notify_change(self) -> None:
+        cb = getattr(self, "on_change", None)
+        if callable(cb):
+            try:
+                cb()
+            except Exception:  # noqa: BLE001 - 回调失败不影响文档操作
+                pass
+
     def _update_job(self, job_id: str, **fields) -> None:
         self.jobs.update(job_id, **fields)
 
@@ -140,6 +149,7 @@ class DocumentService:
         try:
             result = self._ingest(name, suffix, data, meta, report)
             self._update_job(job_id, status="done", progress=100, message="入库完成", result=result)
+            self._notify_change()
         except DocumentError as exc:
             self._update_job(job_id, status="error", error=str(exc), message=str(exc))
         except Exception as exc:  # noqa: BLE001
@@ -247,4 +257,5 @@ class DocumentService:
                 total = self._refresh_bm25()
             except Exception:
                 total = 0
+        self._notify_change()
         return {"ok": True, "doc_id": doc_id, "removed_chunks": removed, "total_chunks": total}

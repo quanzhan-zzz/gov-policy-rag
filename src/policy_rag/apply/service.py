@@ -73,6 +73,23 @@ class ApplyService:
     def clear(self, conversation_id: str) -> None:
         self.store.clear(conversation_id)
 
+    def invalidate_caches(self) -> None:
+        """知识库文档上传/删除后调用：清空方案引用缓存。"""
+        self.nodes.invalidate_citations()
+
+    def attach_precheck(self, conversation_id: str, case_id: str) -> None:
+        """把卡片内预检的 case_id 写回任务快照（刷新/恢复会话后可重新拉取结果）。"""
+        snap = self.store.get(conversation_id)
+        if snap is None:
+            raise ValueError(f"办事任务不存在：{conversation_id}")
+        saved = {
+            "status": snap.get("status") or "planned",
+            "slots": snap.get("slots") or {},
+            "plan": snap.get("plan"),
+            "precheck_case_id": case_id,
+        }
+        self.store.save(conversation_id, saved)
+
     def _initial_state(self, conversation_id: str, message: str) -> dict:
         snap = self.store.get(conversation_id) or {}
         return {
@@ -89,10 +106,14 @@ class ApplyService:
         if status == "cancelled":
             self.store.clear(conversation_id)
             return
-        self.store.save(
-            conversation_id,
-            {"status": status, "slots": state.get("slots") or {}, "plan": state.get("plan")},
-        )
+        prev = self.store.get(conversation_id) or {}
+        slots = state.get("slots") or {}
+        plan = state.get("plan")
+        snapshot = {"status": status, "slots": slots, "plan": plan}
+        # 槽位 / 方案没变（例如「好的」重申方案）→ 保留上次预检 case；信息或方案一变则作废
+        if prev.get("precheck_case_id") and prev.get("slots") == slots and prev.get("plan") == plan:
+            snapshot["precheck_case_id"] = prev["precheck_case_id"]
+        self.store.save(conversation_id, snapshot)
 
     @staticmethod
     def _step_detail(node: str, delta: dict, state: dict) -> str:
@@ -101,6 +122,7 @@ class ApplyService:
         if node == "extract":
             filled = sum(1 for k in REQUIRED_SLOTS if slots.get(k))
             detail = f"已收集 {filled}/{len(REQUIRED_SLOTS)} 项"
+            detail += " · LLM 抽取" if state.get("llm_used") else " · 规则快速通道"
             if missing:
                 detail += " · 待补：" + "、".join(SLOT_DEFS[k]["label"] for k in missing)
             return detail

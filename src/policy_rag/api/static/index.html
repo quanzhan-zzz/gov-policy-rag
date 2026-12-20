@@ -302,7 +302,12 @@
   .pc-trace { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: #64748b; }
   .pc-trace span { background: #f1f5f9; border-radius: 999px; padding: 3px 9px; }
   .pc-cites { font-size: 12px; color: #64748b; line-height: 1.9; }
-  .pc-review { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .pc-comment { width: 100%; border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 10px; font-family: inherit; font-size: 12.5px; margin-top: 12px; outline: none; color: var(--ink); }
+  .pc-comment:focus { border-color: #93b4ff; box-shadow: 0 0 0 4px rgba(59, 130, 246, .12); }
+  .pc-decision-note { margin-top: 10px; font-size: 12.5px; border-radius: 10px; padding: 8px 10px; line-height: 1.6; }
+  .pc-decision-note.warn { background: var(--warn-soft); color: var(--warn); }
+  .pc-decision-note.bad { background: #fef2f2; color: #b91c1c; }
+  .pc-review { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
   .pc-review button { border-radius: 10px; padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; border: 1px solid var(--line); background: #fff; font-family: inherit; }
   .pc-review .ok { background: #059669; color: #fff; border-color: #059669; }
   .pc-review .warn { background: #f59e0b; color: #fff; border-color: #f59e0b; }
@@ -838,7 +843,8 @@
       convListEl.querySelectorAll('.conv-del').forEach((btn) => {
         btn.addEventListener('click', (e) => { e.stopPropagation(); deleteConversation(btn.dataset.id); });
       });
-      setActiveConversation(conversationId);
+      // 只有当前会话已在列表里才同步 active 状态；否则会覆盖刷新前记住的会话 id
+      if (convListEl.querySelector('.conv-item[data-id="' + conversationId + '"]')) setActiveConversation(conversationId);
       return convs;
     } catch (e) {
       convListEl.innerHTML = '<div class="conv-empty">历史加载失败</div>';
@@ -857,14 +863,28 @@
       messagesEl.innerHTML = '';
       const msgs = data.messages || [];
       let last = null;
+      let lastAsst = null;
       msgs.forEach((m) => {
         appendUser(m.question);
         const asst = appendAssistant();
         asst.payload = m;
         if (m.mode === 'apply') renderApplyAnswer(asst, m); else renderAnswer(asst, m);
         last = m;
+        lastAsst = asst;
       });
       if (last) renderInspector(last); else renderInspectorEmpty();
+      // 办事任务：快照里的 precheck_case_id 发生在该轮对话之后 → 合并后重渲染最后一张卡片，拉回上次预检结果
+      if (last && last.mode === 'apply' && lastAsst) {
+        try {
+          const sr = await fetch('/apply/' + encodeURIComponent(id));
+          const sd = await sr.json();
+          const snap = sd.apply || {};
+          if (snap.precheck_case_id) {
+            const merged = Object.assign({}, last.apply || {}, { precheck_case_id: snap.precheck_case_id });
+            renderApplyAnswer(lastAsst, Object.assign({}, last, { apply: merged }));
+          }
+        } catch (e) {}
+      }
       scrollToBottom();
     } catch (e) {
       toast('加载会话失败：' + (e.message || e), false);
@@ -1218,20 +1238,29 @@
         trace.map((t) => '<span>' + escapeHtml(t.label || t.node || '') + (t.ms ? ' · ' + t.ms + 'ms' : '') + '</span>').join(' → ') + '</div></div>';
     }
 
-    // 人工复核按钮 / 重新预检
+    // 人工复核：备注输入 + 三个决定；已复核则给对应后续提示
     if (data.status === 'awaiting_review') {
-      html += '<div class="pc-review">' +
+      html += '<input type="text" class="pc-comment" maxlength="200" placeholder="复核备注（可选，如：已核对身份证原件）">' +
+        '<div class="pc-review">' +
         '<button type="button" class="ok" data-pc-review="approve">✓ 复核通过</button>' +
         '<button type="button" class="warn" data-pc-review="needs_info">▲ 需补正材料</button>' +
         '<button type="button" class="bad" data-pc-review="reject">✕ 退回</button></div>';
     } else {
+      if (review && review.decision === 'needs_info') {
+        html += '<div class="pc-decision-note warn">复核意见：需补正材料 —— 请按上方缺件 / 问题清单补齐后重新上传预检。</div>';
+      } else if (review && review.decision === 'reject') {
+        html += '<div class="pc-decision-note bad">复核意见：已退回 —— 请核对申请条件与材料后再重新提交。</div>';
+      }
       html += '<div class="pc-again"><button type="button" data-pc-again>↺ 重新预检</button></div>';
     }
 
     el.hidden = false;
     el.innerHTML = html;
     el.querySelectorAll('[data-pc-review]').forEach((b) => {
-      b.addEventListener('click', () => reviewPrecheck(b.dataset.pcReview, ctx, el));
+      b.addEventListener('click', () => {
+        const box = el.querySelector('.pc-comment');
+        reviewPrecheck(b.dataset.pcReview, ctx, el, box ? box.value.trim() : '');
+      });
     });
     const again = el.querySelector('[data-pc-again]');
     if (again) again.addEventListener('click', () => {
@@ -1247,11 +1276,23 @@
     renderPrecheckInto(pcResult, data, pcCtx);
   }
 
+  const PC_MAX_FILES = 5;
+  const PC_MAX_BYTES = 10 * 1024 * 1024;
+  function checkPcFiles(files) {
+    if (files && files.length > PC_MAX_FILES) return '一次最多上传 ' + PC_MAX_FILES + ' 份材料文件';
+    for (const f of (files || [])) {
+      if (f.size > PC_MAX_BYTES) return '单个文件不能超过 10MB：' + f.name;
+    }
+    return '';
+  }
+
   async function submitPrecheck() {
     if (pcBusy) return;
     const text = $('#pcText').value.trim();
     const files = $('#pcFiles').files;
     if (!text && !files.length) { toast('请填写申请人自述，或上传一份材料文件', false); return; }
+    const fileErr = checkPcFiles(files);
+    if (fileErr) { toast(fileErr, false); return; }
     pcBusy = true;
     pcSubmit.disabled = true;
     pcStatus.hidden = false;
@@ -1274,14 +1315,14 @@
     }
   }
 
-  async function reviewPrecheck(decision, ctx, el) {
+  async function reviewPrecheck(decision, ctx, el, comment) {
     if (!ctx || !ctx.caseId || ctx.busy) return;
     ctx.busy = true;
     try {
       const r = await fetch('/precheck/' + encodeURIComponent(ctx.caseId) + '/review', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision, comment: '' })
+        body: JSON.stringify({ decision, comment: comment || '' })
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
@@ -1300,7 +1341,7 @@
     return (nums || []).map((n) => '<span class="apply-cite-ref" data-ref="' + n + '">[' + n + ']</span>').join('');
   }
 
-  function renderApplyCard(el, apply) {
+  function renderApplyCard(el, apply, opts) {
     if (!el) return;
     apply = apply || {};
     const status = apply.status || 'collecting';
@@ -1395,29 +1436,33 @@
       });
     });
 
-    // 卡片内预检：复用现有 POST /precheck + renderPrecheckInto
+    // 卡片内预检：调 /apply/{id}/precheck（case_id 写回任务快照）→ 渲染结果；刷新后可自动恢复
     if (plan) {
       const filesEl = el.querySelector('.apply-files');
       const btn = el.querySelector('[data-apply-precheck]');
       const statusEl = el.querySelector('.apply-precheck-status');
       const resultEl = el.querySelector('.apply-precheck-result');
+      const convId = (opts && opts.conversationId) || '';
       const ctx = {
-        caseId: null, busy: false,
-        onReset: () => { resultEl.hidden = true; resultEl.innerHTML = ''; statusEl.hidden = true; }
+        caseId: apply.precheck_case_id || null, busy: false,
+        onReset: () => { resultEl.hidden = true; resultEl.innerHTML = ''; statusEl.hidden = true; ctx.caseId = null; }
       };
       btn.addEventListener('click', async () => {
         if (ctx.busy) return;
         const files = filesEl.files;
         if (!files || !files.length) { toast('请先选择要预检的材料文件', false); return; }
+        const fileErr = checkPcFiles(files);
+        if (fileErr) { toast(fileErr, false); return; }
         ctx.busy = true; btn.disabled = true;
         statusEl.hidden = false;
         statusEl.innerHTML = '<span class="spinner"></span><span>Multi-Agent 预检中：材料解析 → 政策检索 → 一致性校验 → 报告生成…</span>';
         resultEl.hidden = true;
         try {
           const fd = new FormData();
-          fd.append('self_report', apply.precheck_text || '');
           for (const f of files) fd.append('files', f);
-          const r = await fetch('/precheck', { method: 'POST', body: fd });
+          const url = convId ? ('/apply/' + encodeURIComponent(convId) + '/precheck') : '/precheck';
+          if (!convId) fd.append('self_report', apply.precheck_text || '');
+          const r = await fetch(url, { method: 'POST', body: fd });
           const data = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
           statusEl.hidden = true;
@@ -1430,6 +1475,13 @@
           ctx.busy = false; btn.disabled = false;
         }
       });
+      // 已有预检单（刷新 / 切换会话恢复）→ 自动拉取并展示
+      if (apply.precheck_case_id) {
+        fetch('/precheck/' + encodeURIComponent(apply.precheck_case_id))
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => { if (d) renderPrecheckInto(resultEl, d, ctx); })
+          .catch(() => {});
+      }
     }
   }
 
@@ -1441,7 +1493,7 @@
       (typeof data.latency_ms === 'number' ? '<span class="badge">耗时 ' + (data.latency_ms / 1000).toFixed(1) + 's</span>' : '') + '</div>' +
       '<div class="apply-wrap"></div>';
     asst.content.innerHTML = html;
-    renderApplyCard(asst.content.querySelector('.apply-wrap'), apply);
+    renderApplyCard(asst.content.querySelector('.apply-wrap'), apply, { conversationId: conversationId });
     asst.content.querySelectorAll('.cite').forEach((c) => {
       c.addEventListener('click', () => {
         const row = asst.content.querySelector('.apply-cite-row[data-ref="' + c.dataset.idx + '"]');
@@ -1604,10 +1656,11 @@
   renderWelcome();
   renderInspectorEmpty();
   loadDocuments();
+  // 先记住刷新前的 active 会话 id（loadConversations 内部可能在列表里同步 active 状态）
+  let savedConvId = null;
+  try { savedConvId = localStorage.getItem(ACTIVE_CONV_KEY); } catch (e) {}
   loadConversations().then((convs) => {
-    let last = null;
-    try { last = localStorage.getItem(ACTIVE_CONV_KEY); } catch (e) {}
-    if (last && convs.some((c) => c.conversation_id === last)) openConversation(last);
+    if (savedConvId && convs.some((c) => c.conversation_id === savedConvId)) openConversation(savedConvId);
   });
   if (location.hash === '#precheck') openPrecheck();   // 深链：/#precheck 打开材料预检
   if (location.hash === '#kb') openDrawer();   // 深链：/#kb 打开知识库抽屉

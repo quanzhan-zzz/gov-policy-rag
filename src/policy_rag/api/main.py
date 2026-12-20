@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from policy_rag.agents.precheck_service import PrecheckError, PrecheckService
+from policy_rag.apply.nodes import precheck_text
 from policy_rag.apply.service import ApplyService
 from policy_rag.config import get_settings
 from policy_rag.conversation import ConversationStore
@@ -41,7 +42,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="政务政策问答 RAG", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="政务政策问答 RAG", version="0.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 _pipeline = None
 _precheck_service = None
@@ -49,10 +50,17 @@ _apply_service: ApplyService | None = None
 _conversations = ConversationStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
 
 
+def _invalidate_apply_citations() -> None:
+    """知识库文档变化后，让边聊边办方案引用的缓存失效（服务未初始化则无需处理）。"""
+    if _apply_service is not None:
+        _apply_service.invalidate_caches()
+
+
 def get_pipeline():
     global _pipeline
     if _pipeline is None:
         _pipeline = build_pipeline()
+        _pipeline.service.on_change = _invalidate_apply_citations
     return _pipeline
 
 
@@ -301,6 +309,32 @@ def apply_clear_api(conversation_id: str) -> dict:
     """退出/清除当前办事任务。"""
     get_apply_service().clear(conversation_id)
     return {"ok": True, "conversation_id": conversation_id}
+
+
+@app.post("/apply/{conversation_id}/precheck")
+async def apply_precheck_api(
+    conversation_id: str,
+    files: list[UploadFile] = File(default=[]),
+) -> dict:
+    """边聊边办卡片内预检：用当前槽位拼出自述 → 跑 Multi-Agent 预检 → case_id 写回任务快照。
+
+    刷新/恢复会话时前端按快照里的 precheck_case_id 调 `GET /precheck/{case_id}` 还原结果。
+    """
+    apply_service = get_apply_service()
+    snap = await run_in_threadpool(apply_service.snapshot, conversation_id)
+    if not snap or snap.get("status") != "planned":
+        raise HTTPException(status_code=400, detail="当前会话没有可预检的办事方案")
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少上传一份材料文件")
+    payload = [(f.filename or "file", await f.read()) for f in files]
+    self_report = (snap.get("plan") or {}).get("precheck_text") or precheck_text(snap.get("slots") or {})
+    service = get_precheck_service()
+    try:
+        case = await run_in_threadpool(service.start, self_report, payload)
+        await run_in_threadpool(apply_service.attach_precheck, conversation_id, case["case_id"])
+        return case
+    except PrecheckError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------- 办事材料预检（Multi-Agent：Supervisor + 4 子 Agent + 人工复核） ----------------

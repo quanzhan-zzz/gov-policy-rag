@@ -50,5 +50,6 @@ class ApplyState(TypedDict, total=False):
     plan: dict[str, Any] | None      # 办事方案（材料 / 路径 / 条件提示 / 引用）
     status: str                      # collecting | planned | cancelled
     # ---- 本轮输出 ----
+    llm_used: bool                   # 槽位抽取是否调用了 LLM（False = 规则快速通道）
     reply: str
     card: dict[str, Any] | None      # 前端「边聊边办」卡片
