@@ -1,6 +1,6 @@
 # 政务政策智能问答 RAG
 
-> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核）。
+> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（对话式办事引导：槽位收集 → 办事方案 → 预检入口）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核）。
 
 ## 架构
 
@@ -29,8 +29,14 @@ src/policy_rag/
 ├── models.py            # Chunk / DocMeta / Citation / EvalItem
 ├── llm/                 # OpenAI 兼容客户端 + prompts
 ├── ingest/              # loader → chunker → indexer（pgvector）
-├── retrieval/           # vector_store / bm25 / hybrid(RRF) / reranker / filters / retriever.py（分层混合检索，问答与预检复用）
+├── retrieval/           # vector_store / bm25 / hybrid(RRF) / reranker / filters / retriever.py（分层混合检索，问答/边聊边办/预检复用）
 ├── graph/               # LangGraph: state / nodes / builder
+├── apply/               # 边聊边办（对话式办事引导，见下文）
+│   ├── state.py             # ApplyState / 槽位定义（必填 4 项 + 选填户籍）
+│   ├── nodes.py             # 规则+LLM 槽位抽取 / 一次追问 / 规则生成方案 + 政策引用
+│   ├── builder.py           # LangGraph：extract → ask / plan / reply / cancel
+│   ├── store.py             # ApplyStore：任务快照（Redis，TTL 7 天；不可用退内存）
+│   └── service.py           # 意图路由（问答 ↔ 办事）+ 流式事件
 ├── agents/              # 办事材料预检 Multi-Agent（见下文）
 │   ├── precheck_state.py    # PrecheckState / MAX_AGENT_STEPS=10 / Agent 标签
 │   ├── precheck_nodes.py    # supervisor + material/policy/consistency/report Agent + human_review(interrupt) + finalize
@@ -42,14 +48,15 @@ src/policy_rag/
 ├── llm_cache.py         # LLMCache：normalize/rewrite 的 LLM JSON 缓存（Redis，TTL 24h；不可用退内存）
 ├── job_store.py         # JobStore：上传任务状态（Redis HASH，TTL 24h；不可用退内存）
 └── api/
-    ├── main.py          # FastAPI：/chat /chat/stream /documents*（含 jobs 进度、详情）
-    └── static/index.html  # 单文件前端（对话 + 知识库抽屉 + 检索校验面板）
+    ├── main.py          # FastAPI：/chat /chat/stream（自动路由问答/办事）/apply /precheck /documents*（含 jobs 进度、详情）
+    └── static/index.html  # 单文件前端（对话 + 边聊边办卡片 + 知识库抽屉 + 检索校验面板）
 scripts/
 ├── ingest.py            # 入库脚本（--dry-run 只分块）
 ├── run_eval.py          # 评测（--concurrency 并发、--results 自定义明细）+ 生成 report.md
 ├── run_ablation.py      # 6 组消融实验 → data/eval/ablation/summary.md
-└── run_precheck_eval.py # 预检 Multi-Agent 10 case 评测 → data/eval/precheck_report.md
-tests/                   # pytest 27 个用例（图/分块/检索/会话/缓存/预检图）
+├── run_precheck_eval.py # 预检 Multi-Agent 10 case 评测 → data/eval/precheck_report.md
+└── run_apply_eval.py    # 边聊边办 11 场景评测 → data/eval/apply_report.md
+tests/                   # pytest 38 个用例（图/分块/检索/会话/缓存/预检图/边聊边办）
 data/
 ├── raw/                 # 放公开政策文件（pdf/docx/html/txt）
 ├── processed/           # chunks.jsonl / bm25.pkl（自动生成）
@@ -57,6 +64,7 @@ data/
     ├── questions.jsonl  # 31 题评测集（金标分块 + 要点 + history）
     ├── report.md        # 最终配置评测报告
     ├── precheck_report.md # 材料预检 Multi-Agent 评测（10/10）
+    ├── apply_report.md    # 边聊边办评测（11/11）
     └── ablation/        # 6 组消融：summary.md + 每组 md/jsonl
 ```
 
@@ -100,6 +108,7 @@ Redis 里用到的 key（TTL 见 `.env` 的 `REDIS_TTL_SECONDS` / `JOB_TTL_SECON
 | Key | 结构 | 内容 | 默认 TTL |
 |---|---|---|---|
 | `policyrag:conv:{conversation_id}` | LIST（JSON 轮次，`LTRIM` 保留最近 6 轮） | 多轮会话历史（追问改写用）；**服务重启不丢** | 7 天 |
+| `policyrag:apply:{conversation_id}` | STRING（JSON） | 边聊边办任务快照：`status / slots / plan`（每轮作为输入喂回办事图） | 7 天 |
 | `policyrag:job:{job_id}` | HASH | 上传任务 `status / progress / message / result / error` | 24 小时 |
 | `policyrag:convfull:{conversation_id}` | LIST（完整轮次 JSON） | 对话历史界面恢复用（含引用/chunks/意图/耗时） | 7 天 |
 | `policyrag:convmeta:{id}` + `policyrag:convidx` | HASH + ZSET（score=updated_at） | 会话标题/时间/轮数 + 历史列表排序索引 | 7 天 |
@@ -154,7 +163,8 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 - **处理过程**：节点完成推 `step` 事件（意图识别 → 查询改写 → 混合检索 → 相关性重排 → 生成回答 → 依据校验），气泡上方可展开；右侧「检索与校验」面板同步显示意图/过滤条件/改写查询/重排分数/grounded/耗时
 - **回答与引用**：`[1][2]` 可点击定位到「参考来源」卡片
 - **对话历史侧栏**：左栏 `＋ 新对话` + 历史会话列表（截图见下）
-- **办事材料预检**（右上角「材料预检」或 `/#precheck`）：弹窗里填写申请人自述 + 多选上传材料（PDF/DOCX/HTML/TXT/MD）→ 调 `POST /precheck` 跑 Multi-Agent 图 → 展示结论、材料清单（✓/✕ + 文件名）、申请条件（政策原文）、问题清单、下一步与引用；`awaiting_review` 时出现「通过 / 需补材料 / 驳回」+ 备注，提交后调 `POST /precheck/{id}/review` 恢复图并刷新为 `reviewed`（截图见下）
+- **边聊边办**（同一个输入框，无需切页面；示例 chip 或输入「我想申请公租房」）：进入办事任务 → 一次列出缺失槽位 → 补齐后生成**材料清单 / 办理路径 / 条件核对提示 / 时限 / 政策原文引用**的办事方案卡片 → 在卡片内直接上传材料调用 Multi-Agent 预检（结果渲染在卡片里，可人工复核）→ 可随时改口纠错（「其实我是新就业人员」）、问政策（临时走 RAG，任务保留）或说「不办了」退出（截图见下）
+- **办事材料预检**（右上角「材料预检」或 `/#precheck`，也可从边聊边办卡片内触发）：填写申请人自述 + 多选上传材料（PDF/DOCX/HTML/TXT/MD）→ 调 `POST /precheck` 跑 Multi-Agent 图 → 展示结论、材料清单（✓/✕ + 文件名）、申请条件（政策原文）、问题清单、下一步与引用；`awaiting_review` 时出现「通过 / 需补材料 / 驳回」+ 备注，提交后调 `POST /precheck/{id}/review` 恢复图并刷新为 `reviewed`（截图见下）
 - **知识库抽屉**（右上角「知识库」或 `/#kb`）：
   - **上传后台化 + 进度条**：`POST /documents/upload` 校验后立即返回 `202 + job_id`；解析 → 分块 → 分批本地向量化 → pgvector → 重建 BM25 在后台线程执行并上报 `progress/message`；前端每 350ms 轮询 `GET /documents/jobs/{job_id}` 显示进度条（保存 → 解析 → 分块 → 向量化 n/N → 写向量库 → 重建 BM25）
   - **文档预览 / 分块查看**：点文档或「查看」在抽屉内切到详情视图，展示元数据 + 全部 chunk（序号 / 章节 / 字数 / 正文），可返回列表
@@ -164,12 +174,14 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/chat` | 一次性问答，body `{question, conversation_id?}`，返回含 `conversation_id`、`citations`、`chunks` 等 |
-| POST | `/chat/stream` | SSE：`step`* → `token`* →（可选中 `regenerate` → `token`*）→ `done`；`done` 含 `conversation_id` |
+| POST | `/chat` | 一次性问答，body `{question, conversation_id?}`；命中「边聊边办」意图（如「我想申请公租房」）或已有进行中任务时自动走办事图，返回 `mode=apply` + `apply` 卡片（否则返回 `citations`、`chunks` 等） |
+| POST | `/chat/stream` | SSE：`step` → `token` → `done`（RAG 可多轮 `regenerate`）；办事任务 `done` 带 `mode=apply` 与结构化 `apply` 卡片，`conversation_id` 同 RAG |
 | GET | `/` `/health` | 前端页面 / 健康检查 |
 | GET | `/conversations` | 对话历史列表（按更新时间倒序：`conversation_id / title / turns / updated_at`） |
 | GET | `/conversations/{id}` | 会话详情：完整轮次（question + answer + citations + chunks + intent + latency_ms …），刷新后恢复界面用 |
 | DELETE | `/conversations/{id}` | 删除一条对话历史（短历史 + 完整轮次 + 元数据 + 索引） |
+| GET | `/apply/{conversation_id}` | 当前会话的办事任务快照（`status / slots / plan`）；没有则 `{"apply": null}` |
+| DELETE | `/apply/{conversation_id}` | 清除/退出当前办事任务 |
 | GET | `/documents` | 文档列表（doc_id、标题、元数据、分块数） |
 | POST | `/documents/upload` | multipart：`file` + 可选 `title/doc_number/region/effective_date/expiry_date`；返回 `202 {job_id, status}` |
 | GET | `/documents/jobs/{job_id}` | 上传任务：`status`(queued/running/done/error)、`progress`(0-100)、`message`、`result`/`error` |
@@ -185,11 +197,65 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 
 ![UI 预览](docs/ui-preview.png)
 
+![边聊边办 · 信息收集](docs/apply-collect-preview.png)
+
+![边聊边办 · 办事方案](docs/apply-plan-preview.png)
+
+![边聊边办 · 卡片内预检](docs/apply-precheck-preview.png)
+
 ![办事材料预检](docs/precheck-preview.png)
+
+## 边聊边办（对话式办事引导）
+
+在原有「政策问答 RAG」之上加的第一人称办事入口：**同一个输入框**里问政策就走 RAG，说「我想申请公租房」就进入办事任务——多轮补齐信息 → 生成个性化材料清单与办理路径（带政策原文引用）→ 在卡片里上传材料调用 Multi-Agent 预检。
+
+```mermaid
+flowchart TD
+    U[用户输入] --> RT{route<br/>问答 or 办事?}
+    RT -->|政策问题 / 办中问政策| QA[现有 RAG 图<br/>31 题回归不变]
+    RT -->|第一人称申请公租房 / 已有进行中任务| EX[extract<br/>规则 + LLM 槽位抽取]
+    EX -->|缺必填槽位| ASK[ask<br/>一次列出全部缺失项]
+    EX -->|槽位齐全 / 槽位有变更| PL[plan<br/>规则生成材料·路径·时限 + HybridRetriever 引用]
+    EX -->|方案已存在且无变更| RP[reply<br/>重申方案卡片]
+    EX -->|不办了| CN[cancel<br/>清空任务快照]
+    ASK --> CARD[聊天流内「边聊边办」卡片]
+    PL --> CARD
+    RP --> CARD
+    CARD -->|上传材料 + 开始预检| PC[现有预检 Multi-Agent 图<br/>material → policy → consistency → report]
+```
+
+| 槽位 | 必填 | 示例 / 标准值 |
+|---|---|---|
+| `applicant_type` 申请人类型 | 是 | 城市中等偏下收入住房困难家庭 / 新就业人员 / 外来务工人员 |
+| `income` 家庭人均月收入 | 是 | 1800 元/月（或「暂无收入」） |
+| `housing` 住房情况 | 是 | 无自有住房 / 有自有住房 / 租房 |
+| `contact_agent` 是否委托经办人代办 | 是 | 是 / 否（「无经办人代办」「本人办理」→ 否） |
+| `hukou` 户籍 | 否 | 本市户籍 / 非本市户籍 |
+
+关键设计：
+- **路由不劫持问答**：规则路由（0 额外 LLM 调用）——只有「第一人称 + 公租房 + 非问句」才进办事（如「我想申请公租房」「帮我办理一下公租房申请」）；「公租房怎么申请」「公租房申请需要哪些材料？」仍走 RAG，未接入的其他事项（如「我要办居住证」）也不劫持。
+- **办中问政策不丢任务**：办事进行中问「公租房申请需要哪些材料？」→ 临时走 RAG 回答，任务快照保留；补充「家庭人均月收入 2000 元」自动续办。
+- **一次问全，不一问一答**：缺失槽位一次列出（4 个必填），并给一条可照抄的示例回复；目标 2–3 轮内出方案。
+- **规则优先 + LLM 补口语**：槽位抽取规则处理否定句（「无经办人代办」≠ 有经办人）、改口（「不是新就业，是外来务工」取最后一次肯定类型）与「公租房」≠「租房」的误匹配；LLM 只补规则覆盖不到的口语表达，失败时纯规则也能跑。
+- **方案不让 LLM 编**：材料 / 路径 / 时限全部由政策原文规则生成：户籍家庭 5 步路径（户主向户口所在地街道提交 → 初审公示 → 住保审核住房 → 民政审核收入 → 公示登记）；新就业/外来务工 4 步（向用人单位提交 → 单位审核统一报送 → 15 个工作日审核 → 公示登记通知单位）；经办人代办自动加「授权委托书」。引用由 `HybridRetriever`（bge-small + BM25 RRF + bge-reranker）检出的 6 个政策分块映射为 `[1]`–`[6]`。
+- **资格结论不越权**：收入线、住房困难标准、家庭财产标准由当地政府公布，知识库未收录 → 卡片只给「条件核对提示 · 需窗口核定」，不输出「符合/不符合」。
+- **任务状态可持久化**：每轮执行 LangGraph `extract → ask / plan / reply / cancel`；`slots / plan / status` 存 Redis `policyrag:apply:{conversation_id}`（TTL 7 天，Redis 不可用退内存）并在下一轮作为输入传回图 → 服务重启、多 worker 也能续办（不依赖进程内 checkpoint）。
+- **与预检衔接**：卡片按清单上传材料 → 调现有 `POST /precheck`（自述由槽位拼成，经办人/收入/住房信息自动带入）→ 预检结果（含人工复核按钮）渲染在卡片内。
+- **前端可恢复**：`done` 带 `mode=apply` 与 `apply` 卡片（槽位/方案/引用）；会话历史恢复时按同一渲染函数还原卡片，右侧 inspector 切为办事视图。
+
+评测：`.venv/bin/python scripts/run_apply_eval.py` → `data/eval/apply_report.md`（11 场景，脚本化用户逐轮发言，确定性断言）
+
+| 指标 | 值 |
+|---|---|
+| 场景通过 | **11/11** |
+| 总耗时 | 51.1s（真实 LLM + 混合检索） |
+| 覆盖场景 | 首轮一次问全 / 户籍家庭 2 材料 5 步路径 6 引用 / 经办人代办加授权委托书 / 新就业与外来务工「用人单位统一报送」/ 分两轮补槽 / 改口重算 / 办中问政策保留任务 / 退出清空 / 路由防误劫持 / 流式事件 |
+
+> 局限：只接入了「公租房申请」一个事项（其他事项仍走政策问答）；槽位 5 个，尚未采集家庭成员数、住房面积等更细字段；11 个场景是脚本化小样本，不代表真实用户泛化；卡片内的预检结果暂不写回对话历史（刷新后需重新上传）。
 
 ## 办事材料预检（Multi-Agent 编排）
 
-同一代码库的第二个业务闭环：**申请人自述 + 上传材料 → 多 Agent 协作预检**，输出「是否建议受理 / 材料清单 / 申请条件（政策原文引用）/ 问题清单 / 下一步 / 是否转人工」。
+同一代码库的另一个业务闭环：**申请人自述 + 上传材料 → 多 Agent 协作预检**，输出「是否建议受理 / 材料清单 / 申请条件（政策原文引用）/ 问题清单 / 下一步 / 是否转人工」。
 
 ```mermaid
 flowchart TD
@@ -368,6 +434,8 @@ flowchart TD
 - **会话/任务状态进 Redis**：`ConversationStore`（LIST）与 `JobStore`（HASH）默认写 Redis，重启不丢、多 worker 共享；Redis 挂掉时自动退回内存兜底。任务执行仍在进程内（`BackgroundTasks`），彻底解耦需换任务队列。
 - **多 Agent 不等于放羊**：Supervisor 的候选集/步数上限/非法回退都是代码约束，LLM 只在候选中做规划；高风险结论用规则兜底，LLM 负责抽取与润色。
 - **人工复核用 interrupt 而不是轮询标记**：图在 `human_review` 节点原地挂起，复核接口用 `Command(resume=...)` 把人工决定送回图，状态机只有一条执行路径。
+- **边聊边办是外壳升级，不是推倒问答**：路由把办事意图分流到办事图，问题式表达仍走 RAG（31 题评测不受影响）；预检作为办事流程里的一个工具复用，而不是另起一套。
+- **槽位/方案状态进 Redis 而不是靠会话临时变量**：`policyrag:apply:{conversation_id}` 保存 `slots / plan / status`，每轮喂回 LangGraph，服务重启仍能续办。
 
 ## Roadmap
 
@@ -388,6 +456,10 @@ flowchart TD
 - [x] 对话历史侧栏（/conversations 列表/详情/删除，Redis 持久化，刷新自动恢复上次会话）
 - [x] 办事材料预检 Multi-Agent 子模块（Supervisor + 4 子 Agent + interrupt 人工复核 + 前端弹窗）
 - [x] 预检评测 10 case（`data/eval/precheck_report.md`，10/10）
+- [x] 边聊边办（公租房）MVP：意图路由 + 槽位抽取 + 办事方案卡片 + 卡片内预检入口
+- [x] 边聊边办评测 11 场景（`data/eval/apply_report.md`，11/11）
+- [ ] 边聊边办扩展更多事项（槽位/规则/政策源配置化）
+- [ ] 预检结果写回办事任务快照（刷新可恢复）+ 家庭成员数/住房面积等细字段
 - [ ] 预检 checkpoint 外置（Redis/Postgres checkpointer，支持服务重启后续审）
 - [ ] 预检 OCR（扫描件）+ 扩充真实材料评测集
 - [ ] Langfuse tracing 接入

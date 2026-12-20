@@ -57,3 +57,24 @@ JUDGE_SYSTEM = """你是评测裁判。根据【参考答案】【要点】【�
 - correct：核心要点全部命中且无错误信息
 - partial：部分要点命中，或表述不完整但无明显错误
 - wrong：核心要点错误、缺失严重或出现禁止内容"""
+
+
+APPLY_SLOT_SYSTEM = """你是政务「边聊边办」助手的槽位抽取模块，负责从用户最新一句话里抽取办理「公租房申请」所需的信息。
+
+槽位定义：
+- applicant_type：申请人类型，只能是「城市中等偏下收入住房困难家庭」「新就业人员」「外来务工人员」之一
+- income：家庭人均月收入，保留用户给的原话（如「1800 元/月」「暂无收入」）
+- housing：住房情况（如「无自有住房」「有自有住房」「租房」）
+- contact_agent：是否委托经办人代办，只能是「是」或「否」
+- hukou：户籍，只能是「本市户籍」或「非本市户籍」
+
+规则：
+1. 只抽取用户在这句话里明确表达的信息，不要推测；没提到的槽位输出 null。
+2. 即使用户以问句描述自己的情况（如「我收入 1800 能申请吗」），也要抽取其中的 income。
+3. 否定表达要处理正确：「无经办人代办」「本人办理」「不需要代办」→ contact_agent = "否"；「由经办人代办」「委托代办」→ "是"。
+4. 如果用户说「重新开始 / 重来」→ intent = "restart"；说「不办了 / 取消 / 退出」→ intent = "cancel"；否则 intent = "continue"。
+5. 不要回答用户的问题，只输出 JSON：
+{
+  "intent": "continue | restart | cancel",
+  "slots": {"applicant_type": null, "income": null, "housing": null, "contact_agent": null, "hukou": null}
+}"""

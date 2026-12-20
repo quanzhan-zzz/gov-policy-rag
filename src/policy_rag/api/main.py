@@ -11,11 +11,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from policy_rag.agents.precheck_service import PrecheckError, PrecheckService
+from policy_rag.apply.service import ApplyService
 from policy_rag.config import get_settings
 from policy_rag.conversation import ConversationStore
 from policy_rag.documents import DocumentError
 from policy_rag.ingest.indexer import get_document, list_documents
 from policy_rag.pipeline import build_pipeline
+from policy_rag.retrieval.retriever import HybridRetriever
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -43,6 +45,7 @@ app = FastAPI(title="政务政策问答 RAG", version="0.2.0", lifespan=lifespan
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 _pipeline = None
 _precheck_service = None
+_apply_service: ApplyService | None = None
 _conversations = ConversationStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
 
 
@@ -139,6 +142,30 @@ def _sse(obj: dict) -> str:
     return "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
 
 
+def get_apply_service() -> ApplyService:
+    global _apply_service
+    if _apply_service is None:
+        p = get_pipeline()
+        retriever = HybridRetriever(p.settings, p.llm, p.vector_store, p.bm25, p.reranker)
+        _apply_service = ApplyService(p.settings, p.llm, retriever)
+    return _apply_service
+
+
+def _stream_apply(conv_id: str, question: str):
+    """边聊边办 SSE：step → token → done（done 里带 mode=apply 与结构化卡片 apply）。"""
+    def gen():
+        try:
+            for evt in get_apply_service().stream(conv_id, question):
+                if evt.get("type") == "done":
+                    evt["conversation_id"] = conv_id
+                    _conversations.append(conv_id, question, evt.get("answer", ""), evt)
+                yield _sse(evt)
+        except Exception as exc:  # noqa: BLE001
+            yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+
+    return gen()
+
+
 def _initial_state(question: str, conversation_id: str | None, stream_tokens: bool) -> dict:
     return {
         "question": question,
@@ -166,6 +193,12 @@ def chat(req: ChatRequest) -> dict:
     """一次性返回（非流式）。带 conversation_id 时会带上最近几轮历史，实现追问。"""
     t0 = time.perf_counter()
     conv_id = req.conversation_id or _conversations.new_id()
+    # 边聊边办：第一人称发起公租房申请（或已有进行中的办事任务）→ 走办事图；其余仍走 RAG 问答
+    if get_apply_service().route(conv_id, req.question) == "apply":
+        payload = get_apply_service().run(conv_id, req.question)
+        payload["conversation_id"] = conv_id
+        _conversations.append(conv_id, req.question, payload.get("answer", ""), payload)
+        return payload
     state = get_pipeline().graph.invoke(_initial_state(req.question, conv_id, False))
     payload = _payload(state, t0)
     payload["conversation_id"] = conv_id
@@ -176,8 +209,18 @@ def chat(req: ChatRequest) -> dict:
 @app.post("/chat/stream")
 def chat_stream(req: ChatRequest) -> StreamingResponse:
     """SSE：step（节点完成）→ token（逐字生成，custom 流）→ step … → done（含 conversation_id）。"""
-    graph = get_pipeline().graph
     conv_id = req.conversation_id or _conversations.new_id()
+    if get_apply_service().route(conv_id, req.question) == "apply":
+        return StreamingResponse(
+            _stream_apply(conv_id, req.question),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "Connection": "keep-alive",
+            },
+        )
+    graph = get_pipeline().graph
 
     def gen():
         t0 = time.perf_counter()
@@ -241,6 +284,22 @@ def conversation_detail_api(conversation_id: str) -> dict:
 def delete_conversation_api(conversation_id: str) -> dict:
     if not _conversations.delete_conversation(conversation_id):
         raise HTTPException(status_code=404, detail=f"会话不存在：{conversation_id}")
+    return {"ok": True, "conversation_id": conversation_id}
+
+
+# ---------------- 边聊边办（对话式办事引导：槽位 + 办事方案 + 预检入口） ----------------
+
+
+@app.get("/apply/{conversation_id}")
+def apply_state_api(conversation_id: str) -> dict:
+    """当前会话的办事任务快照（slots / plan / status）；没有则返回 null。"""
+    return {"apply": get_apply_service().snapshot(conversation_id)}
+
+
+@app.delete("/apply/{conversation_id}")
+def apply_clear_api(conversation_id: str) -> dict:
+    """退出/清除当前办事任务。"""
+    get_apply_service().clear(conversation_id)
     return {"ok": True, "conversation_id": conversation_id}
 
 
