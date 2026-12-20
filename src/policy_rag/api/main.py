@@ -1,0 +1,307 @@
+import json
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from policy_rag.config import get_settings
+from policy_rag.conversation import ConversationStore
+from policy_rag.documents import DocumentError
+from policy_rag.ingest.indexer import get_document, list_documents
+from policy_rag.pipeline import build_pipeline
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _warmup() -> None:
+    """后台预热本地模型（embedding + CrossEncoder reranker + jieba），避免首个请求冷启动。"""
+    try:
+        pipeline = get_pipeline()
+        if getattr(pipeline.llm, "embedding_enabled", False):
+            pipeline.llm.embed(["预热"])
+        if pipeline.reranker.enabled:
+            pipeline.reranker.warmup()
+        pipeline.bm25.search("预热", top_k=1)  # 触发 jieba 词典初始化
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warmup] skipped: {type(exc).__name__}: {exc}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    threading.Thread(target=_warmup, daemon=True, name="warmup").start()
+    yield
+
+
+app = FastAPI(title="政务政策问答 RAG", version="0.2.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+_pipeline = None
+_conversations = ConversationStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
+
+
+def get_pipeline():
+    global _pipeline
+    if _pipeline is None:
+        _pipeline = build_pipeline()
+    return _pipeline
+
+
+class ChatRequest(BaseModel):
+    question: str
+    conversation_id: str | None = None
+
+
+NODE_LABELS = {
+    "normalize": "意图识别",
+    "direct": "直接回复",
+    "rewrite": "查询改写",
+    "retrieve": "混合检索",
+    "grade": "相关性重排",
+    "expand": "放宽条件重试",
+    "generate": "生成回答",
+    "verify": "依据校验",
+    "regenerate": "严格模式重答",
+    "finalize": "收尾",
+    "refuse": "拒答",
+}
+
+
+def _step_detail(node: str, delta: dict) -> str:
+    if node == "normalize":
+        intent = delta.get("intent", "")
+        filters = delta.get("filters") or {}
+        parts = [f"意图：{intent}"]
+        if filters:
+            parts.append("条件：" + "，".join(f"{k}={v}" for k, v in filters.items()))
+        return " · ".join(parts)
+    if node == "rewrite":
+        return f"生成 {len(delta.get('rewritten_queries') or [])} 条查询"
+    if node == "retrieve":
+        return f"召回候选 {len(delta.get('candidates') or [])} 个"
+    if node == "grade":
+        return f"重排保留 {len(delta.get('reranked') or [])} 个"
+    if node == "generate":
+        return f"生成 {len(delta.get('answer') or '')} 字"
+    if node == "verify":
+        conf = delta.get("confidence", 0) or 0
+        return f"grounded={delta.get('grounded')} · 置信度 {float(conf):.2f}"
+    if node == "direct":
+        return "无需检索"
+    if node == "refuse":
+        return "无可靠依据，拒答"
+    if node == "regenerate":
+        return f"第 {delta.get('verify_retry', 1)} 次重答"
+    if node == "expand":
+        return "放宽过滤条件后重试"
+    return ""
+
+
+def _payload(state: dict, t0: float) -> dict:
+    chunks = []
+    for c in state.get("reranked") or []:
+        meta = c.meta
+        score = c.rerank_score if c.rerank_score is not None else c.score
+        chunks.append(
+            {
+                "chunk_id": c.chunk_id,
+                "doc_id": c.doc_id,
+                "title": meta.title if meta else "",
+                "doc_number": meta.doc_number if meta else "",
+                "section": c.section,
+                "text": c.text,
+                "score": round(float(score or 0.0), 4),
+                "vector_rank": c.vector_rank,
+                "bm25_rank": c.bm25_rank,
+            }
+        )
+    return {
+        "answer": state.get("answer", ""),
+        "citations": state.get("citations", []),
+        "grounded": state.get("grounded", False),
+        "confidence": state.get("confidence", 0.0),
+        "intent": state.get("intent", ""),
+        "filters": state.get("filters") or {},
+        "rewritten_queries": state.get("rewritten_queries", []),
+        "chunks": chunks,
+        "refused": state.get("refused", False),
+        "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+    }
+
+
+def _sse(obj: dict) -> str:
+    return "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
+
+
+def _initial_state(question: str, conversation_id: str | None, stream_tokens: bool) -> dict:
+    return {
+        "question": question,
+        "history": _conversations.get_history(conversation_id),
+        "stream_tokens": stream_tokens,
+    }
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/health")
+def health() -> dict:
+    """status=ok；redis=ok（Redis 可用）/ memory（内存兜底）/ down（配置了但连不上）。"""
+    return {"status": "ok", "redis": _conversations.status()}
+
+
+# ---------------- 问答（多轮会话） ----------------
+
+
+@app.post("/chat")
+def chat(req: ChatRequest) -> dict:
+    """一次性返回（非流式）。带 conversation_id 时会带上最近几轮历史，实现追问。"""
+    t0 = time.perf_counter()
+    conv_id = req.conversation_id or _conversations.new_id()
+    state = get_pipeline().graph.invoke(_initial_state(req.question, conv_id, False))
+    payload = _payload(state, t0)
+    payload["conversation_id"] = conv_id
+    _conversations.append(conv_id, req.question, state.get("answer", ""), payload)
+    return payload
+
+
+@app.post("/chat/stream")
+def chat_stream(req: ChatRequest) -> StreamingResponse:
+    """SSE：step（节点完成）→ token（逐字生成，custom 流）→ step … → done（含 conversation_id）。"""
+    graph = get_pipeline().graph
+    conv_id = req.conversation_id or _conversations.new_id()
+
+    def gen():
+        t0 = time.perf_counter()
+        state: dict = {"question": req.question}
+        try:
+            initial = _initial_state(req.question, conv_id, True)
+            for mode, chunk in graph.stream(initial, stream_mode=["updates", "custom"]):
+                if mode == "custom":
+                    if isinstance(chunk, dict) and chunk.get("type") == "token" and chunk.get("delta"):
+                        yield _sse({"type": "token", "delta": chunk.get("delta", "")})
+                    continue
+                for node, delta in (chunk or {}).items():
+                    if not isinstance(delta, dict):
+                        continue
+                    state.update(delta)
+                    yield _sse(
+                        {
+                            "type": "step",
+                            "node": node,
+                            "label": NODE_LABELS.get(node, node),
+                            "detail": _step_detail(node, delta),
+                        }
+                    )
+            payload = _payload(state, t0)
+            payload["conversation_id"] = conv_id
+            _conversations.append(conv_id, req.question, state.get("answer", ""), payload)
+            yield _sse({"type": "done", **payload})
+        except Exception as exc:  # noqa: BLE001
+            yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+# ---------------- 对话历史 ----------------
+
+
+@app.get("/conversations")
+def conversations_api(limit: int = 30) -> dict:
+    """会话列表（按更新时间倒序）——给前端「对话历史」侧栏用。"""
+    return {"conversations": _conversations.list_conversations(limit=limit)}
+
+
+@app.get("/conversations/{conversation_id}")
+def conversation_detail_api(conversation_id: str) -> dict:
+    """某个会话的完整轮次（question + answer + citations + intent 等），刷新页面后恢复对话用。"""
+    conv = _conversations.get_conversation(conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail=f"会话不存在：{conversation_id}")
+    return conv
+
+
+@app.delete("/conversations/{conversation_id}")
+def delete_conversation_api(conversation_id: str) -> dict:
+    if not _conversations.delete_conversation(conversation_id):
+        raise HTTPException(status_code=404, detail=f"会话不存在：{conversation_id}")
+    return {"ok": True, "conversation_id": conversation_id}
+
+
+# ---------------- 知识库：列表 / 上传（后台任务 + 进度）/ 详情 / 删除 ----------------
+
+
+@app.get("/documents")
+def documents_api() -> dict:
+    docs = list_documents(get_pipeline().settings)
+    return {"documents": docs, "total_chunks": sum(int(d.get("chunks") or 0) for d in docs)}
+
+
+@app.post("/documents/upload", status_code=202)
+async def upload_document_api(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    doc_number: str = Form(""),
+    region: str = Form(""),
+    effective_date: str = Form(""),
+    expiry_date: str = Form(""),
+) -> dict:
+    """上传：同步校验后立即返回 job_id（202），解析/向量化/入库在后台线程执行。
+
+    轮询 GET /documents/jobs/{job_id} 查看 progress / message / status(done|error)。
+    """
+    data = await file.read()
+    meta = {
+        "title": title,
+        "doc_number": doc_number,
+        "region": region,
+        "effective_date": effective_date,
+        "expiry_date": expiry_date,
+    }
+    pipeline = get_pipeline()
+    try:
+        job_id = pipeline.service.create_upload_job(file.filename or "document.txt", data, meta)
+    except DocumentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    background_tasks.add_task(pipeline.service.process_upload_job, job_id)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/documents/jobs/{job_id}")
+def upload_job_api(job_id: str) -> dict:
+    job = get_pipeline().service.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在：{job_id}")
+    return job
+
+
+@app.get("/documents/{doc_id}")
+def document_detail_api(doc_id: str) -> dict:
+    """文档详情 + 全部分块（按顺序），用于预览。"""
+    detail = get_document(get_pipeline().settings, doc_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"文档不存在：{doc_id}")
+    return detail
+
+
+@app.delete("/documents/{doc_id}")
+def delete_document_api(doc_id: str) -> dict:
+    pipeline = get_pipeline()
+    try:
+        return pipeline.service.delete_document(doc_id)
+    except DocumentError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
