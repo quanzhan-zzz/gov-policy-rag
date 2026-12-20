@@ -26,6 +26,7 @@ ALLOWED_SUFFIXES = {".pdf", ".docx", ".html", ".htm", ".txt", ".md"}
 MAX_FILE_CHARS = 4000
 CASE_TTL = 24 * 3600
 CASE_PREFIX = "policyrag:precheck:"
+CASE_IDX_KEY = "policyrag:precheck:idx"  # ZSET score=updated_at → case_id（「我的办事」列表用）
 MAX_UPLOAD_FILES = 5                 # 一次预检最多上传 5 份材料
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 单个文件最大 10MB
 
@@ -80,15 +81,57 @@ class PrecheckService:
     def _save_case(self, case: dict) -> None:
         if self._client is not None:
             try:
-                self._client.set(
-                    CASE_PREFIX + case["case_id"], json.dumps(case, ensure_ascii=False), ex=CASE_TTL
-                )
+                pipe = self._client.pipeline()
+                pipe.set(CASE_PREFIX + case["case_id"], json.dumps(case, ensure_ascii=False), ex=CASE_TTL)
+                pipe.zadd(CASE_IDX_KEY, {case["case_id"]: float(case.get("updated_at") or time.time())})
+                pipe.execute()
                 return
             except Exception:
                 pass
         self._mem_cases[case["case_id"]] = case
+        self._mem_cases.move_to_end(case["case_id"])
         while len(self._mem_cases) > 200:
             self._mem_cases.popitem(last=False)
+
+    def list_cases(self, limit: int = 30) -> list[dict]:
+        """预检单列表（按 updated_at 倒序，给「我的办事」用）。"""
+        limit = max(1, min(int(limit or 30), 100))
+        cases: list[dict] = []
+        if self._client is not None:
+            try:
+                ids = self._client.zrevrange(CASE_IDX_KEY, 0, max(0, limit * 2 - 1))
+                if ids:
+                    raw = self._client.mget([CASE_PREFIX + cid for cid in ids])
+                    stale: list[str] = []
+                    for cid, r in zip(ids, raw):
+                        if not r:
+                            stale.append(cid)
+                            continue
+                        try:
+                            cases.append(json.loads(r))
+                        except Exception:
+                            stale.append(cid)
+                    if stale:
+                        self._client.zrem(CASE_IDX_KEY, *stale)
+            except Exception:
+                cases = []
+        if not cases:
+            cases = list(self._mem_cases.values())[::-1]
+        out: list[dict] = []
+        for case in sorted(cases, key=lambda c: float(c.get("updated_at") or 0), reverse=True)[:limit]:
+            rep = case.get("final_report") or case.get("report") or {}
+            out.append(
+                {
+                    "kind": "precheck",
+                    "case_id": case.get("case_id") or "",
+                    "status": case.get("status") or "",
+                    "applicant_type": case.get("applicant_type") or "",
+                    "needs_human_review": bool(case.get("needs_human_review")),
+                    "summary": str(rep.get("summary") or "")[:80],
+                    "updated_at": case.get("updated_at") or case.get("created_at") or 0,
+                }
+            )
+        return out
 
     def get_case(self, case_id: str) -> dict | None:
         if self._client is not None:

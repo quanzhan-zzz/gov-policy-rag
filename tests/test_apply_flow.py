@@ -34,26 +34,41 @@ class FakeLLM:
 
 
 class StubRetriever:
-    """返回 7 个真实政策分块特征的 Chunk（覆盖引用映射的全部需求）。"""
+    """返回两篇政策的分块（覆盖引用映射 + 办理指引解析的全部需求）。"""
 
     def __init__(self):
         self.calls = 0
 
     def retrieve(self, queries, **kwargs):
         self.calls += 1
-        meta = DocMeta(doc_id="公租房申请_详版", title="公租房申请_详版")
-        texts = {
+        gz = DocMeta(doc_id="公租房申请_详版", title="公租房申请_详版")
+        gz_texts = {
             "chunk_003": "办理材料 序号 材料名称 1 承诺书 申请人自备 1份 必要 2 身份证 申请人自备 1份 必要",
             "chunk_012": "常见问题 问：经办人手续提供授权委托书吗？答：经办人必须提供授权委托书以证明其代理行为的合法性。",
             "chunk_006": "办理时限 法定办结 55个工作日 承诺办结时限 54个工作日 由户主向户口所在地街道办事处或者镇人民政府提交书面申请和相关材料",
             "chunk_007": "新就业人员、外来务工人员向用人单位提交书面申请和相关材料，由用人单位审核后统一报送",
-            "chunk_002": "受理条件 城市中等偏下收入住房困难家庭应当在家庭住房、收入和财产方面符合所在地规定条件",
+            "chunk_002": "办理时间 周一至周五 上午9:00-12:00 下午1:00-5:00 服务对象 自然人 受理条件 城市中等偏下收入住房困难家庭应当在家庭住房、收入和财产方面符合所在地规定条件",
             "chunk_000": "办理形式 窗口办理,网上办理 网上办理深度 互联网咨询、互联网收件",
+            "chunk_001": "【公租房申请｜办理地点】常州市天宁区红梅街道便民服务中心（8号窗口）0519-85311370；常州市天宁区雕庄街道办事处（2号窗口）0519-88817001",
+            "chunk_013": "【公租房申请｜咨询投诉】咨询方式 1. 天宁街道 051969896506 监督投诉方式 业务主管部门监督投诉方式:0519-12345",
         }
-        return [
-            Chunk(chunk_id=f"公租房申请_详版#{cid}", doc_id=meta.doc_id, text=t, meta=meta, rerank_score=0.9)
-            for cid, t in texts.items()
-        ]
+        gh = DocMeta(doc_id="个体工商户信息确认_详版", title="个体工商户信息确认_详版")
+        gh_texts = {
+            "chunk_002": "【个体工商户信息确认｜办理材料】序号 材料名称 表格下载 来源渠道 纸质材料 材料必要性 填报须知 详情",
+            "chunk_001": "【个体工商户信息确认｜办理地点 / 办理时间 / 服务对象 / 受理条件】## 办理地点 江苏省常州市天宁区锦绣路2号（常州市政务服务中心一号楼二楼办税服务厅1-16号综合服务窗口） ## 办理时间 周一至周五：上午9∶00—12∶00，下午1∶00—5∶00，法定节假日除外 ## 服务对象 其他组织 ## 受理条件 个体工商户首次办理涉税事宜时，对税务机关依据外部信息交换系统获取的登记表单信息及其他税务管理信息进行确认。",
+            "chunk_003": "【个体工商户信息确认｜办理流程】序号 环节名称 办理时限 审批标准 1 受理 0工作日 核对资料信息是否齐全 2 办理 1工作日 确认登记信息 3 反馈 0工作日 反馈办理结果",
+            "chunk_004": "【个体工商户信息确认｜办理时限】办件类型 即办件 法定办结时限 1个工作日 承诺办结时限 1个工作日",
+            "chunk_000": "【个体工商户信息确认｜基本信息】办理形式 窗口办理,网上办理 是否支持预约办理 是 到办事现场次数 0次",
+            "chunk_005": "【个体工商户信息确认｜收费情况】是否收费 否",
+            "chunk_009": "【个体工商户信息确认｜增补依据 / 常见问题 / 咨询投诉】常见问题 问：两证整合个体工商户登记信息确认的申请条件？答：已实行“两证整合”登记模式的纳税人，首次办理涉税事宜时确认。咨询方式 12366 监督投诉方式 业务主管部门监督投诉方式:12345",
+            "chunk_007": "【个体工商户信息确认｜设立依据】自领取营业执照之日起三十日内，持有关证件，向税务机关申报办理税务登记。",
+        }
+        out = []
+        for cid, t in gz_texts.items():
+            out.append(Chunk(chunk_id=f"公租房申请_详版#{cid}", doc_id=gz.doc_id, text=t, meta=gz, rerank_score=0.9))
+        for cid, t in gh_texts.items():
+            out.append(Chunk(chunk_id=f"个体工商户信息确认_详版#{cid}", doc_id=gh.doc_id, text=t, meta=gh, rerank_score=0.9))
+        return out
 
 
 def make_service(llm=None, retriever=None) -> ApplyService:
@@ -282,3 +297,97 @@ def test_upload_limits():
         PrecheckService.start(dummy, "自述", [("a.txt", b"x")] * (MAX_UPLOAD_FILES + 1))
     with pytest.raises(PrecheckError):
         PrecheckService.start(dummy, "自述", [("big.txt", b"x" * (MAX_UPLOAD_BYTES + 1))])
+
+
+# ---------------- v0.4：第二事项 + 办理指引 + 我的办事 ----------------
+GETIHU_TEXT = "首次办理涉税事宜，已实行两证整合，网上办理，刚领了营业执照"
+
+
+def test_getihu_plan_with_service_info_and_no_precheck():
+    svc = make_service()
+    out1 = svc.run("gh-t1", "我想确认个体工商户信息")
+    ap1 = out1["apply"]
+    assert ap1["matter_id"] == "getihu" and ap1["status"] == "collecting"
+    assert set(ap1["missing"]) == {"is_first_tax", "two_cert", "channel"}
+    assert "个体工商户信息确认" in out1["answer"]
+
+    out2 = svc.run("gh-t1", GETIHU_TEXT)
+    ap, plan = out2["apply"], out2["apply"]["plan"]
+    assert ap["status"] == "planned" and ap["task"] == "个体工商户信息确认"
+    assert plan["materials"] == [] and "无需自备纸质材料" in plan["materials_note"]
+    assert len(plan["procedure"]) == 3 and plan["procedure"][0]["text"].startswith("受理")
+    assert plan["time_limit"]["legal"] == "1 个工作日"
+    assert plan["precheck_enabled"] is False and plan["precheck_text"] == ""
+    svc_info = plan["service_info"]
+    assert len(svc_info["locations"]) == 1 and "锦绣路2号" in svc_info["locations"][0]
+    assert svc_info["hours"].startswith("周一至周五")
+    assert svc_info["consult"] == "12366" and svc_info["hotline"] == "12345"
+    assert svc_info["cite"]["locations"] and svc_info["cite"]["hours"] and svc_info["cite"]["consult"]
+    assert any(n["label"] == "两证整合" for n in plan["eligibility_notes"])
+    assert any(n["label"] == "申报期限" for n in plan["eligibility_notes"])
+    assert "不收费" in plan["fee"]
+    assert "个体工商户信息确认" in out2["answer"] and "办理地点" in out2["answer"]
+
+
+def test_getihu_non_first_and_window_channel_warns():
+    svc = make_service()
+    svc.run("gh-t2", "我想确认个体工商户信息")
+    out = svc.run("gh-t2", "不是首次办税，没有两证整合，去窗口办")
+    plan = out["apply"]["plan"]
+    labels = {n["label"]: n for n in plan["eligibility_notes"]}
+    assert labels["两证整合"]["status"] == "check"
+    assert labels["首次办理涉税"]["status"] == "check"
+    assert labels["现场办理"]["status"] == "info"
+    assert out["apply"]["slots"][2]["value"] == "窗口办理"
+
+
+def test_gongzufang_service_info_parsed_from_policy():
+    svc = make_service()
+    svc.run("gz-t1", "我想申请公租房")
+    plan = svc.run("gz-t1", HOUSEHOLD_TEXT)["apply"]["plan"]
+    svc_info = plan["service_info"]
+    assert len(svc_info["locations"]) == 2 and "红梅街道" in svc_info["locations"][0]
+    assert svc_info["hours"].startswith("周一至周五")
+    assert svc_info["hotline"] == "0519-12345"
+    assert svc_info["cite"]["locations"] and svc_info["cite"]["hours"] and svc_info["cite"]["consult"]
+    assert plan["precheck_enabled"] is True and "1800" in plan["precheck_text"]
+
+
+def test_switching_matter_restarts_task():
+    svc = make_service()
+    svc.run("sw-t1", "我想申请公租房")
+    assert svc.snapshot("sw-t1")["matter_id"] == "gongzufang"
+    assert svc.route("sw-t1", "我想确认个体工商户信息") == "apply"
+    out = svc.run("sw-t1", "我想确认个体工商户信息")
+    ap = out["apply"]
+    assert ap["matter_id"] == "getihu" and ap["status"] == "collecting"
+    assert set(ap["missing"]) == {"is_first_tax", "two_cert", "channel"}
+    snap = svc.snapshot("sw-t1")
+    assert snap["matter_id"] == "getihu" and snap["slots"] == {}
+    assert snap["task"] == "个体工商户信息确认"
+
+
+def test_list_tasks_returns_apply_summaries():
+    svc = make_service()
+    svc.run("lt-1", "我想申请公租房")
+    svc.run("lt-1", HOUSEHOLD_TEXT)
+    svc.attach_precheck("lt-1", "pc-9")
+    svc.run("lt-2", "我想确认个体工商户信息")
+    svc.run("lt-2", GETIHU_TEXT)
+    tasks = {t["conversation_id"]: t for t in svc.list_tasks()}
+    assert tasks["lt-1"]["task"] == "公租房申请" and tasks["lt-1"]["status"] == "planned"
+    assert tasks["lt-1"]["precheck_case_id"] == "pc-9" and tasks["lt-1"]["filled"] == 4
+    assert tasks["lt-2"]["matter_id"] == "getihu" and tasks["lt-2"]["task"] == "个体工商户信息确认"
+    assert tasks["lt-2"]["filled"] == 3 and tasks["lt-2"]["total"] == 3
+    svc.clear("lt-1")
+    assert "lt-1" not in {t["conversation_id"] for t in svc.list_tasks()}
+
+
+def test_getihu_questions_not_hijacked():
+    assert ApplyService.is_apply_intent("我想确认个体工商户信息") is True
+    assert ApplyService.is_apply_intent("个体工商户信息确认需要什么材料？") is False
+    assert ApplyService.is_apply_intent("个体工商户怎么两证整合") is False
+    svc = make_service()
+    svc.run("gh-t3", "我想确认个体工商户信息")
+    assert svc.route("gh-t3", "首次办税需要什么材料？") == "qa"
+    assert svc.route("gh-t3", "我首次办税，没有两证整合，想网上办") == "apply"

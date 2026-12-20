@@ -369,6 +369,38 @@
   .apply-disclaimer { padding: 10px 16px 12px; font-size: 11px; color: #94a3b8; }
   @media (max-width: 640px) { .apply-slots { grid-template-columns: 1fr; } }
 
+  /* ---------- v0.4：我的办事 / 反馈 / 导出 / 办理指引 ---------- */
+  .side-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+  .side-tab { flex: 1; border: 1px solid var(--line); background: #fff; border-radius: 999px; font-size: 12px; padding: 6px 0; color: #64748b; cursor: pointer; font-family: inherit; }
+  .side-tab.active { background: var(--primary-soft); border-color: #b9cdfb; color: var(--primary); font-weight: 700; }
+  .task-kind { display: inline-block; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; margin-right: 5px; background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+  .task-kind.precheck { background: #fef3c7; color: #b45309; }
+  .feedback-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .fb-btn { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 3px 10px; font-size: 12px; color: #475569; cursor: pointer; font-family: inherit; }
+  .fb-btn:hover { border-color: #a8c0ff; color: var(--primary); }
+  .fb-btn.active { background: var(--primary-soft); border-color: #b9cdfb; color: var(--primary); font-weight: 700; }
+  .fb-done { color: var(--ok); font-size: 11.5px; }
+  .fb-extra { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .fb-reason, .fb-comment { border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font-size: 12px; font-family: inherit; color: var(--ink); background: #fff; }
+  .fb-comment { flex: 1; min-width: 140px; }
+  .fb-submit { border: 0; border-radius: 8px; background: var(--primary); color: #fff; font-size: 12px; padding: 5px 12px; cursor: pointer; font-family: inherit; }
+  .apply-toolbar { display: flex; gap: 6px; padding: 0 16px 8px; flex-wrap: wrap; }
+  .mini-btn { border: 1px solid var(--line); background: #fff; color: #475569; font-size: 11.5px; padding: 4px 10px; border-radius: 999px; cursor: pointer; font-family: inherit; }
+  .mini-btn:hover { border-color: #a8c0ff; color: var(--primary); }
+  .apply-empty-note { font-size: 12.5px; color: #475569; background: #f8fafc; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; line-height: 1.6; }
+  .apply-service { display: flex; flex-direction: column; gap: 6px; }
+  .apply-svc-row { display: flex; gap: 7px; border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 8px 10px; font-size: 12.5px; line-height: 1.6; color: #334155; }
+  .apply-svc-ico { flex: none; font-size: 13px; }
+  .apply-loc-list { color: #475569; font-size: 12px; margin-top: 2px; }
+  .apply-loc-list > div { padding: 1px 0; }
+  .apply-loc-more summary { cursor: pointer; color: var(--primary); font-size: 12px; }
+  .apply-loc-more > div { padding: 2px 0 0 10px; }
+  .apply-tel { color: var(--primary); font-weight: 600; text-decoration: none; }
+  .apply-upload-off { background: #f8fafc; border-color: var(--line); }
+  .pc-export { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .pc-export button { border: 1px solid var(--line); background: #fff; color: #475569; font-size: 12px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font-family: inherit; }
+  .pc-export button:hover { border-color: #a8c0ff; color: var(--primary); }
+
   @media (max-width: 1280px) {
     .layout { grid-template-columns: minmax(0, 1fr) 392px; }
     .history-panel { display: none; }
@@ -395,7 +427,7 @@
       <div class="logo">政</div>
       <div>
         <div class="title">政务政策智能问答 · 边聊边办</div>
-        <div class="subtitle">RAG + 办事 Agent · 槽位确认 · 材料清单 · Multi-Agent 预检 · 引用溯源</div>
+        <div class="subtitle">RAG + 办事 Agent · 两事项边聊边办 · 材料清单/办理指引 · Multi-Agent 预检 · 引用溯源</div>
       </div>
     </div>
     <div class="topbar-right">
@@ -407,16 +439,20 @@
   </header>
 
   <main class="layout">
-    <aside class="history-panel" aria-label="对话历史">
+    <aside class="history-panel" aria-label="对话历史与我的办事">
       <button class="new-chat-btn" id="newChatBtn" type="button">＋ 新对话</button>
-      <div class="history-title">对话历史</div>
+      <div class="side-tabs">
+        <button class="side-tab active" type="button" data-side="conv">对话历史</button>
+        <button class="side-tab" type="button" data-side="task">我的办事</button>
+      </div>
       <div class="conv-list" id="convList"></div>
+      <div class="conv-list" id="taskList" hidden></div>
     </aside>
     <section class="chat-panel">
       <div class="messages" id="messages"></div>
       <div class="composer-wrap">
         <form class="composer" id="composer" autocomplete="off">
-          <textarea id="input" rows="1" placeholder="问政策，或说「我想申请公租房」边聊边办…"></textarea>
+          <textarea id="input" rows="1" placeholder="问政策，或说「我想申请公租房 / 确认个体工商户信息」…"></textarea>
           <button class="send-btn" id="sendBtn" type="submit" aria-label="发送">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7Z"/></svg>
           </button>
@@ -510,9 +546,9 @@
 
   const EXAMPLES = [
     '我想申请公租房，帮我边聊边办',
+    '我想确认个体工商户信息（边聊边办）',
     '公租房申请需要哪些材料？',
-    '公租房申请的受理条件是什么？',
-    '公租房申请的法定办结时限是多少？'
+    '个体工商户信息确认怎么办理？'
   ];
 
   let busy = false;
@@ -560,7 +596,7 @@
       '<div class="welcome">' +
         '<div class="welcome-logo">政</div>' +
         '<h1>问政策，也可以边聊边办</h1>' +
-        '<p>说「我想申请公租房」进入边聊边办：逐步补齐信息 → 材料清单与办理路径 → 上传材料做 Multi-Agent 预检</p>' +
+        '<p>说「我想申请公租房」或「我想确认个体工商户信息」：补齐信息 → 材料清单 / 办理路径 / 办理地点与电话 → 上传材料做 Multi-Agent 预检（公租房）；问完还能反馈、导出、在「我的办事」里找回</p>' +
         '<div class="chips">' +
           EXAMPLES.map((q) => '<button class="example" type="button" data-q="' + escapeHtml(q) + '">' + escapeHtml(q) + '</button>').join('') +
         '</div>' +
@@ -647,6 +683,7 @@
       }
       html += '</div>';
     }
+    html += '<div class="feedback-bar" data-fb></div>';
     asst.content.innerHTML = html;
 
     asst.bubble.querySelectorAll('.cite').forEach((el) => {
@@ -666,6 +703,7 @@
         if (cite) cite.classList.add('active');
       });
     });
+    renderFeedbackBar(asst.content.querySelector('.feedback-bar'), asst.turnIndex, data.feedback || null);
   }
 
   function renderError(asst, message) {
@@ -786,7 +824,9 @@
     return 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   }
   let conversationId = newConversationId();
+  let turnCount = 0;   // 当前会话已渲染的轮数（= 下一轮的 turn_index，用于反馈）
   const convListEl = $('#convList');
+  const taskListEl = $('#taskList');
   const newChatBtn = $('#newChatBtn');
   const ACTIVE_CONV_KEY = 'policyrag_active_conv';
 
@@ -864,14 +904,16 @@
       const msgs = data.messages || [];
       let last = null;
       let lastAsst = null;
-      msgs.forEach((m) => {
+      msgs.forEach((m, i) => {
         appendUser(m.question);
         const asst = appendAssistant();
         asst.payload = m;
+        asst.turnIndex = i;
         if (m.mode === 'apply') renderApplyAnswer(asst, m); else renderAnswer(asst, m);
         last = m;
         lastAsst = asst;
       });
+      turnCount = msgs.length;
       if (last) renderInspector(last); else renderInspectorEmpty();
       // 办事任务：快照里的 precheck_case_id 发生在该轮对话之后 → 合并后重渲染最后一张卡片，拉回上次预检结果
       if (last && last.mode === 'apply' && lastAsst) {
@@ -904,10 +946,12 @@
       toast('删除失败：' + (e.message || e), false);
     }
     loadConversations();
+    loadTasks();
   }
 
   function startNewChat(focusInput) {
     conversationId = newConversationId();
+    turnCount = 0;
     setActiveConversation(null);
     renderWelcome();
     renderInspectorEmpty();
@@ -1112,7 +1156,7 @@
   const pcStatus = $('#pcStatus');
   const pcSubmit = $('#pcSubmit');
   let pcBusy = false;
-  const pcCtx = { caseId: null, busy: false };
+  const pcCtx = { caseId: null, busy: false, onReset: resetPrecheck };
 
   function openPrecheck() {
     pcMask.hidden = false;
@@ -1254,8 +1298,18 @@
       html += '<div class="pc-again"><button type="button" data-pc-again>↺ 重新预检</button></div>';
     }
 
+    // 导出预检报告（复制 / 下载 Markdown）
+    html += '<div class="pc-export"><button type="button" data-pc-copy>复制报告</button><button type="button" data-pc-download>下载 Markdown</button></div>';
+
     el.hidden = false;
     el.innerHTML = html;
+    const pcCopy = el.querySelector('[data-pc-copy]');
+    if (pcCopy) pcCopy.addEventListener('click', async () => {
+      const ok = await copyText(precheckToMarkdown(data));
+      toast(ok ? '已复制预检报告' : '复制失败，请手动选择', ok);
+    });
+    const pcDl = el.querySelector('[data-pc-download]');
+    if (pcDl) pcDl.addEventListener('click', () => downloadText('材料预检报告-' + (data.case_id || 'case') + '.md', precheckToMarkdown(data)));
     el.querySelectorAll('[data-pc-review]').forEach((b) => {
       b.addEventListener('click', () => {
         const box = el.querySelector('.pc-comment');
@@ -1307,6 +1361,7 @@
       if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
       pcCtx.caseId = data.case_id;
       renderPrecheck(data);
+      loadTasks();
     } catch (e) {
       pcStatus.innerHTML = '<span style="color:#dc2626;font-weight:600;">预检失败：' + escapeHtml(e.message || String(e)) + '</span>';
     } finally {
@@ -1327,6 +1382,7 @@
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
       renderPrecheckInto(el, data, ctx);
+      loadTasks();
     } catch (e) {
       toast('复核提交失败：' + (e.message || e), false);
     } finally {
@@ -1372,12 +1428,19 @@
     html += '</div>';
 
     if (plan) {
-      html += '<div class="apply-block"><div class="apply-block-title">需要准备的材料 <span class="count">' + (plan.materials || []).length + '</span></div>';
-      (plan.materials || []).forEach((m, i) => {
-        html += '<div class="apply-mat"><span class="apply-num">' + (i + 1) + '</span>' +
-          '<div class="apply-mat-main"><b>' + escapeHtml(m.name) + '</b> ' + (m.required ? '<span class="pc-chip blue">必要</span>' : '') +
-          '<div class="apply-mat-note">' + escapeHtml(m.note || '') + '</div></div>' + applyCiteLinks(m.cite) + '</div>';
-      });
+      html += '<div class="apply-toolbar"><button type="button" class="mini-btn" data-apply-copy>复制方案</button>' +
+        '<button type="button" class="mini-btn" data-apply-download>下载 Markdown</button></div>';
+      const mats = plan.materials || [];
+      html += '<div class="apply-block"><div class="apply-block-title">需要准备的材料 <span class="count">' + mats.length + '</span></div>';
+      if (mats.length) {
+        mats.forEach((m, i) => {
+          html += '<div class="apply-mat"><span class="apply-num">' + (i + 1) + '</span>' +
+            '<div class="apply-mat-main"><b>' + escapeHtml(m.name) + '</b> ' + (m.required ? '<span class="pc-chip blue">必要</span>' : '') +
+            '<div class="apply-mat-note">' + escapeHtml(m.note || '') + '</div></div>' + applyCiteLinks(m.cite) + '</div>';
+        });
+      } else {
+        html += '<div class="apply-empty-note">' + escapeHtml(plan.materials_note || '该事项无需自备材料。') + '</div>';
+      }
       html += '</div>';
 
       html += '<div class="apply-block"><div class="apply-block-title">办理路径</div><ol class="apply-steps">';
@@ -1394,23 +1457,55 @@
         html += '</div></div>';
       }
 
+      const svc = plan.service_info || {};
+      const locs = svc.locations || [];
+      if (locs.length || svc.hours || svc.consult || svc.hotline) {
+        const visible = locs.slice(0, 3);
+        const rest = locs.slice(3);
+        html += '<div class="apply-block"><div class="apply-block-title">办理指引 <span class="apply-warn-tag">来自政策原文</span></div><div class="apply-service">';
+        if (visible.length) {
+          html += '<div class="apply-svc-row"><span class="apply-svc-ico">📍</span><div style="flex:1;"><b>办理地点</b> ' + applyCiteLinks(svc.cite && svc.cite.locations) +
+            '<div class="apply-loc-list">' + visible.map((x) => '<div>' + escapeHtml(x) + '</div>').join('') +
+            (rest.length ? '<details class="apply-loc-more"><summary>查看其余 ' + rest.length + ' 个办理窗口（共 ' + locs.length + ' 个）</summary>' + rest.map((x) => '<div>' + escapeHtml(x) + '</div>').join('') + '</details>' : '') +
+            '</div></div></div>';
+        }
+        if (svc.hours) {
+          html += '<div class="apply-svc-row"><span class="apply-svc-ico">🕘</span><div><b>办理时间</b> ' + applyCiteLinks(svc.cite && svc.cite.hours) + '<div>' + escapeHtml(svc.hours) + '</div></div></div>';
+        }
+        if (svc.consult || svc.hotline) {
+          html += '<div class="apply-svc-row"><span class="apply-svc-ico">☎️</span><div><b>咨询投诉</b> ' + applyCiteLinks(svc.cite && svc.cite.consult) + '<div>' +
+            (svc.consult ? '咨询电话：<a class="apply-tel" href="tel:' + escapeHtml(svc.consult) + '">' + escapeHtml(svc.consult) + '</a>　' : '') +
+            (svc.hotline ? '监督投诉：<a class="apply-tel" href="tel:' + escapeHtml(svc.hotline) + '">' + escapeHtml(svc.hotline) + '</a>' : '') +
+            '</div></div></div>';
+        }
+        html += '</div></div>';
+      }
+
       const tl = plan.time_limit || {};
       const ch = plan.channels || {};
       html += '<div class="apply-facts">' +
         '<div class="apply-fact">法定办结<b>' + escapeHtml(tl.legal || '-') + '</b></div>' +
         '<div class="apply-fact">承诺办结<b>' + escapeHtml(tl.promised || '-') + '</b></div>' +
         '<div class="apply-fact wide">办理形式<b>' + escapeHtml(ch.text || '-') + '</b></div>' +
+        (plan.fee ? '<div class="apply-fact wide">费用<b>' + escapeHtml(plan.fee) + '</b></div>' : '') +
         '</div>';
       if (tl.text) html += '<div class="apply-fine">' + escapeHtml(tl.text) + applyCiteLinks(tl.cite) + '</div>';
 
-      html += '<div class="apply-upload">' +
-        '<div class="apply-upload-title">下一步：上传材料做 Multi-Agent 预检</div>' +
-        '<div class="apply-upload-sub">按上面的清单上传材料（支持 PDF / DOCX / HTML / TXT / MD，可多选）；解析在临时目录完成，不保存原件。</div>' +
-        '<div class="apply-upload-row"><input type="file" class="apply-files" multiple accept=".pdf,.docx,.html,.htm,.txt,.md">' +
-        '<button type="button" class="apply-btn" data-apply-precheck>开始预检</button></div>' +
-        '<div class="apply-precheck-status" hidden></div>' +
-        '<div class="apply-precheck-result" hidden></div>' +
-        '</div>';
+      if (plan.precheck_enabled === false) {
+        html += '<div class="apply-upload apply-upload-off">' +
+          '<div class="apply-upload-title">无需材料预检</div>' +
+          '<div class="apply-upload-sub">' + escapeHtml(plan.materials_note || '该事项无需自备材料；按上方办理路径核对登记信息即可。') + '</div>' +
+          '</div>';
+      } else {
+        html += '<div class="apply-upload">' +
+          '<div class="apply-upload-title">下一步：上传材料做 Multi-Agent 预检</div>' +
+          '<div class="apply-upload-sub">按上面的清单上传材料（支持 PDF / DOCX / HTML / TXT / MD，可多选）；解析在临时目录完成，不保存原件。</div>' +
+          '<div class="apply-upload-row"><input type="file" class="apply-files" multiple accept=".pdf,.docx,.html,.htm,.txt,.md">' +
+          '<button type="button" class="apply-btn" data-apply-precheck>开始预检</button></div>' +
+          '<div class="apply-precheck-status" hidden></div>' +
+          '<div class="apply-precheck-result" hidden></div>' +
+          '</div>';
+      }
 
       if ((plan.citations || []).length) {
         html += '<div class="apply-cites"><div class="apply-cites-title">政策依据（来自知识库原文）</div>';
@@ -1436,8 +1531,19 @@
       });
     });
 
-    // 卡片内预检：调 /apply/{id}/precheck（case_id 写回任务快照）→ 渲染结果；刷新后可自动恢复
+    // 导出方案（复制 / 下载 Markdown）
     if (plan) {
+      const copyBtn = el.querySelector('[data-apply-copy]');
+      if (copyBtn) copyBtn.addEventListener('click', async () => {
+        const ok = await copyText(applyToMarkdown(apply));
+        toast(ok ? '已复制方案 Markdown' : '复制失败，请手动选择', ok);
+      });
+      const dlBtn = el.querySelector('[data-apply-download]');
+      if (dlBtn) dlBtn.addEventListener('click', () => downloadText((apply.task || '办事方案') + '-办事方案.md', applyToMarkdown(apply)));
+    }
+
+    // 卡片内预检：调 /apply/{id}/precheck（case_id 写回任务快照）→ 渲染结果；刷新后可自动恢复
+    if (plan && plan.precheck_enabled !== false) {
       const filesEl = el.querySelector('.apply-files');
       const btn = el.querySelector('[data-apply-precheck]');
       const statusEl = el.querySelector('.apply-precheck-status');
@@ -1468,6 +1574,7 @@
           statusEl.hidden = true;
           ctx.caseId = data.case_id;
           renderPrecheckInto(resultEl, data, ctx);
+          loadTasks();
           toast('预检完成');
         } catch (e) {
           statusEl.innerHTML = '<span style="color:#dc2626;font-weight:600;">预检失败：' + escapeHtml(e.message || String(e)) + '</span>';
@@ -1491,9 +1598,11 @@
     html += '<div class="meta"><span class="badge blue">边聊边办</span>' +
       (apply.task ? '<span class="badge">' + escapeHtml(apply.task) + '</span>' : '') +
       (typeof data.latency_ms === 'number' ? '<span class="badge">耗时 ' + (data.latency_ms / 1000).toFixed(1) + 's</span>' : '') + '</div>' +
+      '<div class="feedback-bar" data-fb></div>' +
       '<div class="apply-wrap"></div>';
     asst.content.innerHTML = html;
     renderApplyCard(asst.content.querySelector('.apply-wrap'), apply, { conversationId: conversationId });
+    renderFeedbackBar(asst.content.querySelector('.feedback-bar'), asst.turnIndex, data.feedback || null);
     asst.content.querySelectorAll('.cite').forEach((c) => {
       c.addEventListener('click', () => {
         const row = asst.content.querySelector('.apply-cite-row[data-ref="' + c.dataset.idx + '"]');
@@ -1531,6 +1640,226 @@
     if (typeof data.latency_ms === 'number') { latencyPill.hidden = false; latencyPill.textContent = (data.latency_ms / 1000).toFixed(2) + 's'; }
   }
 
+  /* ---------- v0.4：反馈 / 导出 / 我的办事 ---------- */
+  const FB_REASON_LABELS = { wrong_answer: '答非所问 / 答案有误', bad_citation: '引用错误 / 来源不对', outdated: '信息过时', other: '其他' };
+
+  function renderFeedbackBar(el, turnIndex, fb) {
+    if (!el) return;
+    if (typeof turnIndex !== 'number' || turnIndex < 0) { el.hidden = true; return; }
+    el.dataset.turnIndex = String(turnIndex);
+    let html = '<span class="fb-label">这条回答有帮助吗？</span>' +
+      '<button type="button" class="fb-btn' + (fb && fb.vote === 'up' ? ' active' : '') + '" data-fb-vote="up">👍 有帮助</button>' +
+      '<button type="button" class="fb-btn' + (fb && fb.vote === 'down' ? ' active' : '') + '" data-fb-vote="down">👎 没帮助</button>';
+    if (fb && fb.vote === 'up') html += '<span class="fb-done">已反馈 ✓</span>';
+    if (fb && fb.vote === 'down') {
+      html += '<span class="fb-done">已反馈：' + escapeHtml(FB_REASON_LABELS[fb.reason] || '没帮助') +
+        (fb.comment ? '（' + escapeHtml(fb.comment) + '）' : '') + '</span>';
+    }
+    html += '<div class="fb-extra" hidden>' +
+      '<select class="fb-reason"><option value="">原因（可选）</option><option value="wrong_answer">答非所问 / 答案有误</option>' +
+      '<option value="bad_citation">引用错误 / 来源不对</option><option value="outdated">信息过时</option><option value="other">其他</option></select>' +
+      '<input class="fb-comment" maxlength="200" placeholder="补充说明（可选）">' +
+      '<button type="button" class="fb-submit">提交</button></div>';
+    el.innerHTML = html;
+
+    const submit = async (payload) => {
+      const body = Object.assign({ conversation_id: conversationId, turn_index: turnIndex }, payload);
+      try {
+        const r = await fetch('/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+        renderFeedbackBar(el, turnIndex, data.feedback);
+        toast('感谢反馈');
+      } catch (e) {
+        toast('反馈提交失败：' + (e.message || e), false);
+      }
+    };
+    el.querySelectorAll('[data-fb-vote]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const vote = b.dataset.fbVote;
+        if (vote === 'up') { submit({ vote: 'up' }); return; }
+        const extra = el.querySelector('.fb-extra');
+        extra.hidden = false;
+        if (fb && fb.vote === 'down') {
+          const sel = el.querySelector('.fb-reason');
+          if (fb.reason) sel.value = fb.reason;
+          const cmt = el.querySelector('.fb-comment');
+          if (fb.comment) cmt.value = fb.comment;
+        }
+      });
+    });
+    const submitBtn = el.querySelector('.fb-submit');
+    if (submitBtn) submitBtn.addEventListener('click', () => submit({
+      vote: 'down',
+      reason: el.querySelector('.fb-reason').value,
+      comment: el.querySelector('.fb-comment').value.trim()
+    }));
+  }
+
+  function downloadText(filename, text) {
+    const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('已开始下载：' + filename);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch (e) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  function applyToMarkdown(apply) {
+    apply = apply || {};
+    const plan = apply.plan || {};
+    const L = ['# ' + (apply.task || '办事方案') + ' · 办事方案', ''];
+    L.push('## 已确认信息');
+    (apply.slots || []).forEach((s) => { if (s.value) L.push('- ' + s.label + '：' + s.value); });
+    L.push('', '## 结论', plan.summary || '');
+    L.push('', '## 需要准备的材料');
+    const mats = plan.materials || [];
+    if (mats.length) {
+      mats.forEach((m, i) => L.push((i + 1) + '. ' + m.name + '（' + (m.note || '') + '）' + (m.cite || []).map((n) => '[' + n + ']').join('')));
+    } else {
+      L.push('- ' + (plan.materials_note || '无需自备材料'));
+    }
+    L.push('', '## 办理路径');
+    (plan.procedure || []).forEach((st, i) => L.push((i + 1) + '. ' + st.text + (st.cite || []).map((n) => '[' + n + ']').join('')));
+    const tl = plan.time_limit || {};
+    L.push('', '## 时限与办理形式', '- 时限：' + (tl.text || ''), '- 办理形式：' + ((plan.channels || {}).text || ''));
+    if (plan.fee) L.push('- 费用：' + plan.fee);
+    const svc = plan.service_info || {};
+    if ((svc.locations || []).length) {
+      L.push('', '## 办理地点');
+      svc.locations.forEach((x) => L.push('- ' + x));
+    }
+    if (svc.hours) L.push('', '## 办理时间', svc.hours);
+    if (svc.consult || svc.hotline) {
+      L.push('', '## 咨询投诉');
+      if (svc.consult) L.push('- 咨询电话：' + svc.consult);
+      if (svc.hotline) L.push('- 监督投诉：' + svc.hotline);
+    }
+    if ((plan.eligibility_notes || []).length) {
+      L.push('', '## 条件核对提示（需窗口核定）');
+      plan.eligibility_notes.forEach((n) => L.push('- **' + n.label + '**：' + n.text + (n.cite || []).map((x) => '[' + x + ']').join('')));
+    }
+    if ((plan.notes || []).length) {
+      L.push('', '## 提示');
+      plan.notes.forEach((x) => L.push('- ' + x));
+    }
+    if ((plan.citations || []).length) {
+      L.push('', '## 政策依据');
+      plan.citations.forEach((c) => L.push('- [' + c.ref + '] ' + (c.title || '') + (c.section ? ' · ' + c.section : '') + ' — ' + String(c.snippet || '').slice(0, 60)));
+    }
+    L.push('', '> 以上方案由规则 + 政策原文引用生成，不构成最终审批结论；请以主管部门审核为准。');
+    return L.join('\n') + '\n';
+  }
+
+  function precheckToMarkdown(data) {
+    data = data || {};
+    const rep = data.final_report || data.report || {};
+    const L = ['# 材料预检报告', '', '- 预检单：' + (data.case_id || ''), '- 状态：' + (data.status || ''), '- 申请人类型：' + (data.applicant_type || '')];
+    if (rep.review) L.push('- 复核：' + (PC_DECISION_LABELS[rep.review.decision] || rep.review.decision) + (rep.review.comment ? '（' + rep.review.comment + '）' : ''));
+    L.push('', '## 预检结论', rep.summary || '');
+    if ((rep.checklist || []).length) {
+      L.push('', '## 材料清单');
+      rep.checklist.forEach((c) => L.push('- ' + (c.present ? '✓' : '✕') + ' ' + c.item + (c.required ? '（必要）' : '') + (c.source ? ' — ' + c.source : '')));
+    }
+    if ((rep.issues || []).length) {
+      L.push('', '## 问题清单');
+      rep.issues.forEach((i) => L.push('- [' + (PC_SEV_LABELS[i.severity] || i.severity) + '/' + (PC_ISSUE_LABELS[i.type] || i.type) + '] ' + i.detail));
+    }
+    if ((rep.conditions || []).length) {
+      L.push('', '## 申请条件（政策原文）');
+      rep.conditions.forEach((c) => L.push('- ' + c));
+    }
+    if ((rep.next_steps || []).length) {
+      L.push('', '## 下一步建议');
+      rep.next_steps.forEach((s, i) => L.push((i + 1) + '. ' + s));
+    }
+    if ((rep.citations || []).length) {
+      L.push('', '## 政策依据');
+      rep.citations.forEach((c) => L.push('- [' + c.ref + '] ' + (c.title || '') + (c.section ? ' · ' + c.section : '')));
+    }
+    return L.join('\n') + '\n';
+  }
+
+  /* ---------- 我的办事（apply 任务 + 预检单） ---------- */
+  const TASK_STATUS_LABELS = { collecting: '信息收集中', planned: '方案已生成', cancelled: '已退出', awaiting_review: '待人工复核', done: '已完成' };
+
+  async function loadTasks() {
+    if (!taskListEl) return;
+    try {
+      const [ra, rp] = await Promise.all([fetch('/apply'), fetch('/precheck')]);
+      const applies = ra.ok ? ((await ra.json()).applies || []) : [];
+      const cases = rp.ok ? ((await rp.json()).cases || []) : [];
+      const items = applies.concat(cases).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+      if (!items.length) {
+        taskListEl.innerHTML = '<div class="conv-empty">还没有办事记录<br>说「我想申请公租房」或「我想确认个体工商户信息」开始</div>';
+        return;
+      }
+      taskListEl.innerHTML = items.map((t) => {
+        if (t.kind === 'apply') {
+          const sub = (TASK_STATUS_LABELS[t.status] || t.status || '') + ' · ' + (t.filled || 0) + '/' + (t.total || 0) + (t.has_plan ? ' · 已出方案' : '');
+          return '<div class="conv-item task-item" data-task-kind="apply" data-id="' + escapeHtml(t.conversation_id) + '" data-matter="' + escapeHtml(t.matter_id || '') + '">' +
+            '<div class="conv-main"><div class="conv-title" title="' + escapeHtml(t.task || '') + '"><span class="task-kind">办事</span>' + escapeHtml(t.task || '') + '</div>' +
+            '<div class="conv-sub">' + escapeHtml(sub) + ' · ' + formatConvTime(t.updated_at) + '</div></div></div>';
+        }
+        const sub = (TASK_STATUS_LABELS[t.status] || t.status || '') + (t.applicant_type ? ' · ' + t.applicant_type : '');
+        return '<div class="conv-item task-item" data-task-kind="precheck" data-id="' + escapeHtml(t.case_id) + '">' +
+          '<div class="conv-main"><div class="conv-title" title="材料预检"><span class="task-kind precheck">预检</span>材料预检</div>' +
+          '<div class="conv-sub">' + escapeHtml(sub) + ' · ' + formatConvTime(t.updated_at) + '</div></div></div>';
+      }).join('');
+      taskListEl.querySelectorAll('.task-item').forEach((el) => {
+        el.addEventListener('click', () => {
+          if (el.dataset.taskKind === 'apply') openConversation(el.dataset.id);
+          else openPrecheckCase(el.dataset.id);
+        });
+      });
+    } catch (e) {
+      taskListEl.innerHTML = '<div class="conv-empty">办事记录加载失败</div>';
+    }
+  }
+
+  async function openPrecheckCase(caseId) {
+    try {
+      const r = await fetch('/precheck/' + encodeURIComponent(caseId));
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      pcBusy = false;
+      pcMask.hidden = false;
+      pcModal.hidden = false;
+      pcForm.hidden = true;
+      pcStatus.hidden = true;
+      pcCtx.busy = false;
+      pcCtx.caseId = data.case_id || caseId;
+      renderPrecheckInto(pcResult, data, pcCtx);
+    } catch (e) {
+      toast('打开预检单失败：' + (e.message || e), false);
+    }
+  }
+
+  document.querySelectorAll('.side-tab').forEach((t) => {
+    t.addEventListener('click', () => {
+      document.querySelectorAll('.side-tab').forEach((x) => x.classList.toggle('active', x === t));
+      const side = t.dataset.side;
+      convListEl.hidden = side !== 'conv';
+      if (taskListEl) taskListEl.hidden = side !== 'task';
+      if (side === 'task') loadTasks();
+    });
+  });
+
   /* ---------- flow ---------- */
   function handleEvent(evt, asst) {
     if (evt.type === 'step') {
@@ -1557,6 +1886,10 @@
     } else if (evt.type === 'done') {
       asst.streaming = false;
       asst.payload = evt;
+      if (typeof asst.turnIndex !== 'number') {
+        asst.turnIndex = turnCount;
+        turnCount += 1;
+      }
       if (evt.conversation_id) {
         conversationId = evt.conversation_id;
         setActiveConversation(conversationId);
@@ -1565,6 +1898,7 @@
       renderSteps(asst, true);
       if (evt.mode === 'apply') renderApplyAnswer(asst, evt); else renderAnswer(asst, evt);
       renderInspector(evt);
+      if (evt.mode === 'apply') loadTasks();
       scrollToBottom();
     } else if (evt.type === 'error') {
       renderError(asst, evt.message);
@@ -1656,6 +1990,7 @@
   renderWelcome();
   renderInspectorEmpty();
   loadDocuments();
+  loadTasks();
   // 先记住刷新前的 active 会话 id（loadConversations 内部可能在列表里同步 active 状态）
   let savedConvId = null;
   try { savedConvId = localStorage.getItem(ACTIVE_CONV_KEY); } catch (e) {}

@@ -16,6 +16,7 @@ from policy_rag.apply.service import ApplyService
 from policy_rag.config import get_settings
 from policy_rag.conversation import ConversationStore
 from policy_rag.documents import DocumentError
+from policy_rag.feedback import ALLOWED_REASONS, ALLOWED_VOTES, FeedbackStore
 from policy_rag.ingest.indexer import get_document, list_documents
 from policy_rag.pipeline import build_pipeline
 from policy_rag.retrieval.retriever import HybridRetriever
@@ -42,12 +43,13 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="政务政策问答 RAG", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="政务政策问答 RAG · 边聊边办", version="0.4.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 _pipeline = None
 _precheck_service = None
 _apply_service: ApplyService | None = None
 _conversations = ConversationStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
+_feedback = FeedbackStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
 
 
 def _invalidate_apply_citations() -> None:
@@ -281,16 +283,27 @@ def conversations_api(limit: int = 30) -> dict:
 
 @app.get("/conversations/{conversation_id}")
 def conversation_detail_api(conversation_id: str) -> dict:
-    """某个会话的完整轮次（question + answer + citations + intent 等），刷新页面后恢复对话用。"""
+    """某个会话的完整轮次（question + answer + citations + intent ...），刷新页面后恢复对话用。
+
+    每条轮次合并该轮的反馈（`feedback`：up/down + reason + comment），前端恢复时直接回显。
+    """
     conv = _conversations.get_conversation(conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail=f"会话不存在：{conversation_id}")
+    for i, msg in enumerate(conv.get("messages") or []):
+        fb = _feedback.get_turn(conversation_id, i)
+        if fb:
+            msg["feedback"] = fb
     return conv
 
 
 @app.delete("/conversations/{conversation_id}")
 def delete_conversation_api(conversation_id: str) -> dict:
-    if not _conversations.delete_conversation(conversation_id):
+    existed = _conversations.delete_conversation(conversation_id)
+    if _apply_service is not None:
+        _apply_service.clear(conversation_id)  # 同步清理办事快照，避免孤儿任务
+    _feedback.clear_conversation(conversation_id)
+    if not existed:
         raise HTTPException(status_code=404, detail=f"会话不存在：{conversation_id}")
     return {"ok": True, "conversation_id": conversation_id}
 
@@ -298,9 +311,15 @@ def delete_conversation_api(conversation_id: str) -> dict:
 # ---------------- 边聊边办（对话式办事引导：槽位 + 办事方案 + 预检入口） ----------------
 
 
+@app.get("/apply")
+def apply_list_api(limit: int = 30) -> dict:
+    """「我的办事」：办事实务列表（按更新时间倒序，含事项/状态/槽位进度/预检 case）。"""
+    return {"applies": get_apply_service().list_tasks(limit=limit)}
+
+
 @app.get("/apply/{conversation_id}")
 def apply_state_api(conversation_id: str) -> dict:
-    """当前会话的办事任务快照（slots / plan / status）；没有则返回 null。"""
+    """当前会话的办事任务快照（matter_id / status / slots / plan / precheck_case_id）；没有则 null。"""
     return {"apply": get_apply_service().snapshot(conversation_id)}
 
 
@@ -324,6 +343,9 @@ async def apply_precheck_api(
     snap = await run_in_threadpool(apply_service.snapshot, conversation_id)
     if not snap or snap.get("status") != "planned":
         raise HTTPException(status_code=400, detail="当前会话没有可预检的办事方案")
+    plan = snap.get("plan") or {}
+    if plan.get("precheck_enabled") is False:
+        raise HTTPException(status_code=400, detail="该事项无需材料预检，按办理路径核对登记信息即可")
     if not files:
         raise HTTPException(status_code=400, detail="请至少上传一份材料文件")
     payload = [(f.filename or "file", await f.read()) for f in files]
@@ -372,6 +394,12 @@ async def precheck_api(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/precheck")
+def precheck_list_api(limit: int = 30) -> dict:
+    """「我的办事」：预检单列表（按更新时间倒序，含 status / 申请人类型 / 摘要）。"""
+    return {"cases": get_precheck_service().list_cases(limit=limit)}
+
+
 @app.get("/precheck/{case_id}")
 def precheck_detail_api(case_id: str) -> dict:
     case = get_precheck_service().get_case(case_id)
@@ -388,6 +416,47 @@ def precheck_review_api(case_id: str, req: ReviewRequest) -> dict:
         return service.resume(case_id, req.decision, req.comment)
     except PrecheckError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------- 答案反馈（👍/👎 + 原因，Redis 存储；供质量分析 / 回显） ----------------
+
+
+class FeedbackRequest(BaseModel):
+    conversation_id: str
+    turn_index: int              # 会话内第几轮（0 起，对应 /conversations/{id} 的 messages 下标）
+    vote: str                    # up | down
+    reason: str = ""             # "" | wrong_answer | bad_citation | outdated | other（仅在 down 时有意义）
+    comment: str = ""
+
+
+@app.post("/feedback")
+def feedback_api(req: FeedbackRequest) -> dict:
+    """给某条回答提交/修改反馈（同一轮再次提交覆盖）。"""
+    vote = (req.vote or "").strip().lower()
+    if vote not in ALLOWED_VOTES:
+        raise HTTPException(status_code=400, detail="vote 只能是 up / down")
+    reason = (req.reason or "").strip()
+    if reason not in ALLOWED_REASONS:
+        raise HTTPException(status_code=400, detail="reason 不在允许范围：wrong_answer / bad_citation / outdated / other")
+    if len(req.comment or "") > 300:
+        raise HTTPException(status_code=400, detail="comment 最长 300 字")
+    conv = _conversations.get_conversation(req.conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail=f"会话不存在：{req.conversation_id}")
+    msgs = conv.get("messages") or []
+    if not 0 <= req.turn_index < len(msgs):
+        raise HTTPException(status_code=400, detail=f"turn_index 超出范围（0..{len(msgs) - 1}）")
+    mode = str(msgs[req.turn_index].get("mode") or "qa")
+    record = _feedback.add(
+        req.conversation_id, req.turn_index, vote, reason if vote == "down" else "", req.comment, mode
+    )
+    return {"ok": True, "feedback": record}
+
+
+@app.get("/feedback/stats")
+def feedback_stats_api() -> dict:
+    """反馈聚合：总量 / 好评率 / 踩的原因分布 / 问答与办事分布 / 最近 10 条。"""
+    return _feedback.stats()
 
 
 # ---------------- 知识库：列表 / 上传（后台任务 + 进度）/ 详情 / 删除 ----------------
