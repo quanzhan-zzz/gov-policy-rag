@@ -274,6 +274,42 @@
   .conv-del:hover { color: #dc2626; background: #fef2f2; }
   .conv-empty { color: #94a3b8; font-size: 12px; text-align: center; padding: 18px 6px; line-height: 1.8; }
 
+  /* ---------- precheck modal (Multi-Agent) ---------- */
+  .pc-mask { position: fixed; inset: 0; z-index: 70; background: rgba(15, 23, 42, .45); backdrop-filter: blur(2px); }
+  .pc-modal { position: fixed; z-index: 71; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(900px, 94vw); max-height: 88vh; display: flex; flex-direction: column;
+    background: #fff; border-radius: 20px; box-shadow: 0 30px 80px rgba(15, 23, 42, .30); overflow: hidden; }
+  .pc-head { display: flex; align-items: flex-start; justify-content: space-between; padding: 18px 22px 14px; border-bottom: 1px solid var(--line); }
+  .pc-body { padding: 18px 22px 22px; overflow-y: auto; }
+  .pc-label { display: block; font-size: 12.5px; color: #475569; font-weight: 600; margin: 10px 0 6px; }
+  #pcText { width: 100%; border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px; font-family: inherit; font-size: 13.5px; line-height: 1.6; resize: vertical; outline: none; color: var(--ink); }
+  #pcText:focus { border-color: #93b4ff; box-shadow: 0 0 0 4px rgba(59, 130, 246, .12); }
+  #pcFiles { font-size: 12.5px; color: #475569; }
+  .pc-status { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--primary); background: var(--primary-soft); border-radius: 10px; padding: 10px 12px; }
+  .pc-section { margin-top: 16px; }
+  .pc-section-title { font-size: 13px; font-weight: 700; color: #334155; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+  .pc-summary { background: #f8fafc; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 13.5px; line-height: 1.7; color: #1e293b; }
+  .pc-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 2px 9px; border-radius: 999px; margin-right: 6px; }
+  .pc-chip.ok { background: #ecfdf5; color: #059669; }
+  .pc-chip.bad { background: #fef2f2; color: #dc2626; }
+  .pc-chip.warn { background: #fffbeb; color: #b45309; }
+  .pc-chip.blue { background: var(--primary-soft); color: var(--primary); }
+  .pc-list { display: flex; flex-direction: column; gap: 8px; }
+  .pc-item { border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; font-size: 13px; line-height: 1.6; display: flex; gap: 8px; align-items: flex-start; background: #fff; }
+  .pc-item .pc-ico { flex: none; font-weight: 700; }
+  .pc-issue-high { border-left: 3px solid #ef4444; }
+  .pc-issue-medium { border-left: 3px solid #f59e0b; }
+  .pc-issue-low { border-left: 3px solid #3b82f6; }
+  .pc-trace { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: #64748b; }
+  .pc-trace span { background: #f1f5f9; border-radius: 999px; padding: 3px 9px; }
+  .pc-cites { font-size: 12px; color: #64748b; line-height: 1.9; }
+  .pc-review { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .pc-review button { border-radius: 10px; padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; border: 1px solid var(--line); background: #fff; font-family: inherit; }
+  .pc-review .ok { background: #059669; color: #fff; border-color: #059669; }
+  .pc-review .warn { background: #f59e0b; color: #fff; border-color: #f59e0b; }
+  .pc-review .bad { background: #fff; color: #dc2626; border-color: #fecaca; }
+  .pc-again { margin-top: 14px; }
+  .pc-again button { border: 1px solid #c7d7fe; color: var(--primary); background: #fff; border-radius: 10px; padding: 7px 14px; font-size: 12.5px; cursor: pointer; font-family: inherit; }
+
   @media (max-width: 1280px) {
     .layout { grid-template-columns: minmax(0, 1fr) 392px; }
     .history-panel { display: none; }
@@ -305,6 +341,7 @@
     </div>
     <div class="topbar-right">
       <span class="status" id="status"><i class="dot"></i><span id="statusText">连接中…</span></span>
+      <button class="ghost-btn" id="precheckBtn" type="button">材料预检</button>
       <button class="ghost-btn" id="kbBtn" type="button">知识库 <span class="count-pill" id="docCount">0</span></button>
       <button class="ghost-btn" id="clearBtn" type="button">新对话</button>
     </div>
@@ -341,6 +378,27 @@
     </aside>
   </main>
 
+  <div class="pc-mask" id="pcMask" hidden></div>
+  <div class="pc-modal" id="pcModal" hidden>
+    <div class="pc-head">
+      <div>
+        <div class="drawer-title">办事材料预检</div>
+        <div class="drawer-sub">Multi-Agent：Supervisor 调度 · 材料解析 → 政策检索 → 一致性校验 → 报告 → 人工复核</div>
+      </div>
+      <button class="icon-btn" id="pcClose" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="pc-body">
+      <div id="pcForm">
+        <label class="pc-label" for="pcText">申请人自述 / 情况说明</label>
+        <textarea id="pcText" rows="3" placeholder="例如：本人为本市户籍（城市中等偏下收入住房困难家庭），家庭人均月收入 1800 元，无自有住房，申请公租房。"></textarea>
+        <label class="pc-label" for="pcFiles">上传材料（可多选：身份证 / 承诺书 / 授权委托书… 支持 PDF、DOCX、TXT、HTML）</label>
+        <input type="file" id="pcFiles" multiple accept=".pdf,.docx,.html,.htm,.txt,.md" />
+        <button class="new-chat-btn" id="pcSubmit" type="button" style="margin-top:14px;">开始预检</button>
+        <div class="pc-status" id="pcStatus" hidden></div>
+      </div>
+      <div id="pcResult" hidden></div>
+    </div>
+  </div>
   <div class="drawer-mask" id="drawerMask" hidden></div>
   <aside class="drawer" id="drawer" aria-hidden="true">
     <div class="drawer-head">
@@ -969,6 +1027,206 @@
     if (f) uploadFile(f);
   });
 
+  /* ---------- 办事材料预检（Multi-Agent） ---------- */
+  const pcBtn = $('#precheckBtn');
+  const pcMask = $('#pcMask');
+  const pcModal = $('#pcModal');
+  const pcClose = $('#pcClose');
+  const pcForm = $('#pcForm');
+  const pcResult = $('#pcResult');
+  const pcStatus = $('#pcStatus');
+  const pcSubmit = $('#pcSubmit');
+  let pcBusy = false;
+  let pcCaseId = null;
+
+  function openPrecheck() {
+    pcMask.hidden = false;
+    pcModal.hidden = false;
+    pcForm.hidden = false;
+    pcResult.hidden = true;
+    pcStatus.hidden = true;
+  }
+  function closePrecheck() {
+    if (pcBusy) return;
+    pcMask.hidden = true;
+    pcModal.hidden = true;
+  }
+  pcBtn.addEventListener('click', openPrecheck);
+  pcClose.addEventListener('click', closePrecheck);
+  pcMask.addEventListener('click', closePrecheck);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pcModal.hidden) closePrecheck(); });
+  pcSubmit.addEventListener('click', submitPrecheck);
+
+  const PC_ISSUE_LABELS = { missing_material: '缺件', inconsistent: '不一致', unverifiable: '无法核验', not_eligible: '不符合', process_note: '流程提示' };
+  const PC_SEV_LABELS = { high: '高', medium: '中', low: '低' };
+  const PC_SEV_CLASS = { high: 'bad', medium: 'warn', low: 'blue' };
+  const PC_DECISION_LABELS = { approve: '复核通过', needs_info: '需补正材料', reject: '退回' };
+
+  function resetPrecheck() {
+    pcCaseId = null;
+    pcForm.hidden = false;
+    pcResult.hidden = true;
+    pcResult.innerHTML = '';
+    pcStatus.hidden = true;
+  }
+
+  function renderPrecheck(data) {
+    pcStatus.hidden = true;
+    pcForm.hidden = true;
+    pcResult.hidden = false;
+    const rep = data.final_report || data.report || {};
+    const issues = rep.issues || data.issues || [];
+    const checklist = rep.checklist || [];
+    const conditions = rep.conditions || [];
+    const nextSteps = rep.next_steps || [];
+    const citations = rep.citations || [];
+    const trace = data.trace || [];
+
+    let html = '';
+    // 状态行
+    const review = rep.review;
+    let statusChip = '<span class="pc-chip ok">✓ 自动预检通过</span>';
+    if (data.status === 'awaiting_review') {
+      statusChip = '<span class="pc-chip warn">⏳ 待人工复核</span>';
+    } else if (review && review.decision) {
+      statusChip = '<span class="pc-chip ok">✓ ' + escapeHtml(PC_DECISION_LABELS[review.decision] || review.decision) + '</span>';
+    }
+    html += '<div class="pc-section" style="margin-top:0;display:flex;align-items:center;flex-wrap:wrap;gap:6px;">' + statusChip +
+      '<span class="pc-chip blue">申请人类型：' + escapeHtml(data.applicant_type || '不确定') + '</span>' +
+      (rep.status === 'auto_passed' ? '<span class="pc-chip">无需人工复核</span>' : '') +
+      (review && review.comment ? '<span class="pc-chip">复核意见：' + escapeHtml(review.comment) + '</span>' : '') + '</div>';
+
+    // 结论
+    html += '<div class="pc-section"><div class="pc-section-title">预检结论</div><div class="pc-summary">' + escapeHtml(rep.summary || '（无）') + '</div></div>';
+
+    // 材料清单
+    if (checklist.length) {
+      html += '<div class="pc-section"><div class="pc-section-title">材料清单</div><div class="pc-list">';
+      checklist.forEach((c) => {
+        const ok = c.required ? c.present : true;
+        const ico = c.present ? '✓' : (c.required ? '✕' : '·');
+        const chip = c.present ? '<span class="pc-chip ok">已提供</span>' : (c.required ? '<span class="pc-chip bad">缺少</span>' : '<span class="pc-chip">未要求</span>');
+        html += '<div class="pc-item"><span class="pc-ico" style="color:' + (c.present ? '#059669' : (c.required ? '#dc2626' : '#94a3b8')) + '">' + ico + '</span>' +
+          '<div style="flex:1;"><b>' + escapeHtml(c.item) + '</b> ' + chip +
+          (c.required ? '<span style="color:#94a3b8;font-size:12px;">（必要）</span>' : '<span style="color:#94a3b8;font-size:12px;">（非必要）</span>') +
+          (c.note ? '<div style="color:#64748b;font-size:12px;margin-top:2px;">' + escapeHtml(c.note) + '</div>' : '') +
+          '</div></div>';
+      });
+      html += '</div></div>';
+    }
+
+    // 申请条件
+    if (conditions.length) {
+      html += '<div class="pc-section"><div class="pc-section-title">申请条件（来自政策原文）</div><div class="pc-list">';
+      conditions.forEach((c) => { html += '<div class="pc-item"><span class="pc-ico" style="color:#2456e6;">•</span><div>' + escapeHtml(c) + '</div></div>'; });
+      html += '</div></div>';
+    }
+
+    // 问题与风险
+    html += '<div class="pc-section"><div class="pc-section-title">问题与风险' + (issues.length ? ' <span class="pc-chip ' + (issues.some((i) => i.severity === 'high') ? 'bad' : 'warn') + '">' + issues.length + '</span>' : '') + '</div>';
+    if (!issues.length) {
+      html += '<div class="pc-summary" style="color:#059669;">未发现问题</div>';
+    } else {
+      html += '<div class="pc-list">';
+      issues.forEach((i) => {
+        const sevClass = PC_SEV_CLASS[i.severity] || 'blue';
+        html += '<div class="pc-item pc-issue-' + escapeHtml(i.severity || 'low') + '">' +
+          '<span class="pc-chip ' + sevClass + '">' + escapeHtml(PC_SEV_LABELS[i.severity] || i.severity || '') + '</span>' +
+          '<div><b>' + escapeHtml(PC_ISSUE_LABELS[i.type] || i.type) + '</b>：' + escapeHtml(i.detail || '') +
+          ((i.evidence_refs && i.evidence_refs.length) ? ' <span style="color:#2456e6;font-size:12px;">' + i.evidence_refs.map((n) => '[' + n + ']').join('') + '</span>' : '') +
+          '</div></div>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+
+    // 下一步建议
+    if (nextSteps.length) {
+      html += '<div class="pc-section"><div class="pc-section-title">下一步建议</div><div class="pc-list">';
+      nextSteps.forEach((s, idx) => { html += '<div class="pc-item"><span class="pc-ico" style="color:#2456e6;">' + (idx + 1) + '.</span><div>' + escapeHtml(s) + '</div></div>'; });
+      html += '</div></div>';
+    }
+
+    // 引用
+    if (citations.length) {
+      html += '<div class="pc-section"><div class="pc-section-title">政策依据（' + citations.length + '）</div><div class="pc-cites">';
+      citations.forEach((c) => {
+        html += '<div>[' + c.ref + '] ' + escapeHtml(c.title || '') + (c.section ? ' · ' + escapeHtml(c.section) : '') +
+          (c.snippet ? ' — ' + escapeHtml(c.snippet.slice(0, 60)) + '…' : '') + '</div>';
+      });
+      html += '</div></div>';
+    }
+
+    // 执行轨迹
+    if (trace.length) {
+      html += '<div class="pc-section"><div class="pc-section-title">多 Agent 执行轨迹</div><div class="pc-trace">' +
+        trace.map((t) => '<span>' + escapeHtml(t.label || t.node || '') + (t.ms ? ' · ' + t.ms + 'ms' : '') + '</span>').join(' → ') + '</div></div>';
+    }
+
+    // 人工复核按钮 / 重新预检
+    if (data.status === 'awaiting_review') {
+      html += '<div class="pc-review">' +
+        '<button type="button" class="ok" data-pc-review="approve">✓ 复核通过</button>' +
+        '<button type="button" class="warn" data-pc-review="needs_info">▲ 需补正材料</button>' +
+        '<button type="button" class="bad" data-pc-review="reject">✕ 退回</button></div>';
+    } else {
+      html += '<div class="pc-again"><button type="button" id="pcAgain">↺ 重新预检</button></div>';
+    }
+
+    pcResult.innerHTML = html;
+    pcResult.querySelectorAll('[data-pc-review]').forEach((b) => {
+      b.addEventListener('click', () => reviewPrecheck(b.dataset.pcReview));
+    });
+    const again = pcResult.querySelector('#pcAgain');
+    if (again) again.addEventListener('click', resetPrecheck);
+  }
+
+  async function submitPrecheck() {
+    if (pcBusy) return;
+    const text = $('#pcText').value.trim();
+    const files = $('#pcFiles').files;
+    if (!text && !files.length) { toast('请填写申请人自述，或上传一份材料文件', false); return; }
+    pcBusy = true;
+    pcSubmit.disabled = true;
+    pcStatus.hidden = false;
+    pcStatus.innerHTML = '<span class="spinner"></span><span>Multi-Agent 预检中：材料解析 → 政策检索 → 一致性校验 → 报告生成…</span>';
+    pcResult.hidden = true;
+    try {
+      const fd = new FormData();
+      fd.append('self_report', text);
+      for (const f of files) fd.append('files', f);
+      const r = await fetch('/precheck', { method: 'POST', body: fd });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      pcCaseId = data.case_id;
+      renderPrecheck(data);
+    } catch (e) {
+      pcStatus.innerHTML = '<span style="color:#dc2626;font-weight:600;">预检失败：' + escapeHtml(e.message || String(e)) + '</span>';
+    } finally {
+      pcBusy = false;
+      pcSubmit.disabled = false;
+    }
+  }
+
+  async function reviewPrecheck(decision) {
+    if (!pcCaseId || pcBusy) return;
+    pcBusy = true;
+    try {
+      const r = await fetch('/precheck/' + encodeURIComponent(pcCaseId) + '/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, comment: '' })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      renderPrecheck(data);
+    } catch (e) {
+      toast('复核提交失败：' + (e.message || e), false);
+    } finally {
+      pcBusy = false;
+    }
+  }
+
   /* ---------- flow ---------- */
   function handleEvent(evt, asst) {
     if (evt.type === 'step') {
@@ -1099,6 +1357,7 @@
     try { last = localStorage.getItem(ACTIVE_CONV_KEY); } catch (e) {}
     if (last && convs.some((c) => c.conversation_id === last)) openConversation(last);
   });
+  if (location.hash === '#precheck') openPrecheck();   // 深链：/#precheck 打开材料预检
   if (location.hash === '#kb') openDrawer();   // 深链：/#kb 打开知识库抽屉
   input.focus();
 })();

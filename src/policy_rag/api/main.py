@@ -5,10 +5,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from policy_rag.agents.precheck_service import PrecheckError, PrecheckService
 from policy_rag.config import get_settings
 from policy_rag.conversation import ConversationStore
 from policy_rag.documents import DocumentError
@@ -40,6 +42,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="政务政策问答 RAG", version="0.2.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 _pipeline = None
+_precheck_service = None
 _conversations = ConversationStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
 
 
@@ -239,6 +242,59 @@ def delete_conversation_api(conversation_id: str) -> dict:
     if not _conversations.delete_conversation(conversation_id):
         raise HTTPException(status_code=404, detail=f"会话不存在：{conversation_id}")
     return {"ok": True, "conversation_id": conversation_id}
+
+
+# ---------------- 办事材料预检（Multi-Agent：Supervisor + 4 子 Agent + 人工复核） ----------------
+
+
+class ReviewRequest(BaseModel):
+    decision: str          # approve | needs_info | reject
+    comment: str = ""
+
+
+def get_precheck_service() -> PrecheckService:
+    global _precheck_service
+    if _precheck_service is None:
+        p = get_pipeline()
+        _precheck_service = PrecheckService(
+            p.settings, p.llm, p.vector_store, p.bm25, p.reranker
+        )
+    return _precheck_service
+
+
+@app.post("/precheck")
+async def precheck_api(
+    self_report: str = Form(""),
+    files: list[UploadFile] = File(default=[]),
+) -> dict:
+    """上传申请人自述 + 材料文件 → 跑 Multi-Agent 预检。
+
+    返回 `status`：`done`（无需人工复核，含 final_report）或 `awaiting_review`（等人工 approve/needs_info/reject）。
+    """
+    payload = [(f.filename or "file", await f.read()) for f in files]
+    service = get_precheck_service()
+    try:
+        return await run_in_threadpool(service.start, self_report, payload)
+    except PrecheckError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/precheck/{case_id}")
+def precheck_detail_api(case_id: str) -> dict:
+    case = get_precheck_service().get_case(case_id)
+    if case is None:
+        raise HTTPException(status_code=404, detail=f"预检单不存在：{case_id}")
+    return case
+
+
+@app.post("/precheck/{case_id}/review")
+def precheck_review_api(case_id: str, req: ReviewRequest) -> dict:
+    """人工复核：resume 被 interrupt 挂起的图，写回 review_decision 并 finalize。"""
+    service = get_precheck_service()
+    try:
+        return service.resume(case_id, req.decision, req.comment)
+    except PrecheckError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------- 知识库：列表 / 上传（后台任务 + 进度）/ 详情 / 删除 ----------------
