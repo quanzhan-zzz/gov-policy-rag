@@ -81,6 +81,33 @@ class LLMClient:
         )
         return (resp.choices[0].message.content or "").strip()
 
+    def chat_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        tool_choice: str = "auto",
+        temperature: float | None = None,
+    ):
+        """带 tools 的 Chat Completions 调用（Function Calling）；复用 reasoning_effort 降级逻辑。"""
+        kwargs: dict[str, Any] = {
+            "model": self.settings.llm_model,
+            "temperature": self.settings.llm_temperature if temperature is None else temperature,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": tool_choice,
+            "max_tokens": self.settings.llm_max_tokens,
+        }
+        effort = (self.settings.llm_reasoning_effort or "").strip()
+        if effort:
+            kwargs["reasoning_effort"] = effort
+        try:
+            return self._chat.chat.completions.create(**kwargs)
+        except Exception:
+            if "reasoning_effort" not in kwargs:
+                raise
+            kwargs.pop("reasoning_effort")
+            return self._chat.chat.completions.create(**kwargs)
+
     def chat_stream(self, system: str, user: str, temperature: float | None = None):
         """逐 token 产出模型输出（OpenAI 兼容 stream=True），用于流式逐字回答。"""
         messages = [

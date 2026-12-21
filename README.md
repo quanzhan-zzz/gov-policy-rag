@@ -1,6 +1,6 @@
 # 政务政策智能问答 RAG
 
-> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强。
+> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强；另有 **Function Calling / MCP 最小实验**（同一批工具、两种接入）。
 
 ## 架构
 
@@ -48,6 +48,7 @@ src/policy_rag/
 ├── conversation.py      # ConversationStore：多轮会话历史（Redis LIST，TTL 7 天；不可用退内存）
 ├── feedback.py          # FeedbackStore：答案反馈（👍/👎 + 原因，HASH，TTL 7 天；统计）
 ├── suggestions.py       # 猜你想问：按话题的确定性追问模板库（0 额外 LLM）
+├── tools/               # Function Calling / MCP 最小实验（policy_tools / specs / tool_loop / mcp_server / mcp_client）
 ├── llm_cache.py         # LLMCache：normalize/rewrite 的 LLM JSON 缓存（Redis，TTL 24h；不可用退内存）
 ├── job_store.py         # JobStore：上传任务状态（Redis HASH，TTL 24h；不可用退内存）
 └── api/
@@ -58,8 +59,9 @@ scripts/
 ├── run_eval.py          # 评测（--concurrency 并发、--results 自定义明细）+ 生成 report.md
 ├── run_ablation.py      # 6 组消融实验 → data/eval/ablation/summary.md
 ├── run_precheck_eval.py # 预检 Multi-Agent 10 case 评测 → data/eval/precheck_report.md
-└── run_apply_eval.py    # 边聊边办 15 场景评测（两事项）→ data/eval/apply_report.md
-tests/                   # pytest 62 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/猜你想问/重答/接口级 TestClient）
+├── run_apply_eval.py    # 边聊边办 15 场景评测（两事项）→ data/eval/apply_report.md
+└── run_tool_eval.py     # Function Calling 5 用例 × (auto/required) 对比 → data/eval/tool_call_report.md
+tests/                   # pytest 74 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/猜你想问/重答/工具与 MCP/接口级 TestClient）
 data/
 ├── raw/                 # 放公开政策文件（pdf/docx/html/txt）
 ├── processed/           # chunks.jsonl / bm25.pkl（自动生成）
@@ -68,6 +70,7 @@ data/
     ├── report.md        # 最终配置评测报告
     ├── precheck_report.md # 材料预检 Multi-Agent 评测（10/10）
     ├── apply_report.md    # 边聊边办评测（15/15，含个体工商户信息确认）
+    ├── tool_call_report.md # Function Calling 实验（auto / required 各 5/5）
     └── ablation/        # 6 组消融：summary.md + 每组 md/jsonl
 ```
 
@@ -232,6 +235,33 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 ![拒答转人工出口](docs/refused-handoff-preview.png)
 
 ![办事材料预检](docs/precheck-preview.png)
+
+## Function Calling / MCP 最小实验
+
+把「政策检索 / 材料清单 / 办理指引 / 事项识别」封装成**同一批工具**（`src/policy_rag/tools/policy_tools.py`），分别通过 **OpenAI Function Calling tool loop** 与 **MCP server/client** 两条路径调用，对比取舍。
+
+| 组成 | 作用 |
+|---|---|
+| `tools/policy_tools.py` | 4 个只读工具实现（纯函数，返回 JSON；错误也是结构化数据） |
+| `tools/specs.py` | 由 Pydantic 自动生成 OpenAI `tools` JSON Schema，不手抄 |
+| `tools/tool_loop.py` | 模型 → `tool_calls` → 参数校验 → 执行 → `role=tool` 回填 → 最终答案；含 `max_rounds` 与 trace |
+| `tools/mcp_server.py` | 同一批工具暴露为 MCP tools（stdio，`MCPServer`） |
+| `tools/mcp_client.py` | MCP client：`list_tools` / `call_tool`（拉起 server 子进程） |
+
+```bash
+.venv/bin/python -m policy_rag.tools.mcp_client "公租房申请需要哪些材料？"   # MCP 往返（无需 LLM）
+.venv/bin/python scripts/run_tool_eval.py                                    # auto vs required 对比评测
+```
+
+**实测结论**（`data/eval/tool_call_report.md`，5 用例 × 2 模式）：
+
+- 有明确「必须调用工具」system 约束时，`auto` 与 `required` 均 **5/5**；越界问题正确 0 次工具调用并说明无法回答。
+- **裸探测（无约束 + `auto`）时模型 `tool_calls=[]`，直接编造了知识库没有的「户口簿/结婚证/收入证明」**——说明 `auto` 依赖提示约束与模型遵循度，必须配评测。
+- `tool_choice="required"` 适合「必须查库」的业务（首轮强制取证、后续 auto 收尾），不适合闲聊/越界（会强行调用）。
+- 工具错误（未知工具 / 非法 JSON / 参数不匹配）以 `{"error": ...}` 回填给模型，让它自我纠正而不是打断 loop。
+- **取舍**：稳定业务流程用显式 LangGraph（可控/可测/可中断，31/31）；开放工具用 tool loop / MCP，两者**共用同一批工具实现**。
+
+详细说明与面试口径见 [docs/function-calling-mcp.md](docs/function-calling-mcp.md)。
 
 ## 问答体验增强（引用定位 · 操作条 · 猜你想问 · 转人工）
 
@@ -510,6 +540,7 @@ flowchart TD
 - **产品闭环靠反馈 + 我的办事**：反馈 HASH（谁/哪轮/原因）驱动 `feedback/stats`；`policyrag:apply:idx` / `policyrag:precheck:idx` 让办事记录可发现，删会话联动清理快照与反馈；导出把结果带到线下（Markdown 复制/下载）。
 - **重答是原地替换而不是追加**：同一问题重答不应在历史里多出一轮；`replace_last` 同时更新短历史（追问改写用）与完整轮次（界面恢复用），并清掉该轮旧反馈。
 - **停止生成宁可不落库也不存半截答案**：`AbortController` 断开流后该轮不写历史（UI 明确提示）；重答被中止时保留原回答，避免半截回答污染多轮上下文。
+- **Function Calling 与图编排并存**：工具实现只有一份（`policy_tools.py`），既能映射成 OpenAI tools 跑 tool loop，也能通过 MCP 暴露给任意 host；业务流程仍用显式图保证可控可测。
 - **猜你想问用确定性模板而不是再调一次 LLM**：追问必须“知识库真的能答”，模板库可枚举、可单测、零成本、零延迟；拒答/越界时不给猜测，直接给转人工出口。
 
 ## Roadmap
@@ -541,6 +572,11 @@ flowchart TD
 - [x] 回答操作条：复制 / 重答（`/chat/regenerate` 原地替换不增轮次、清旧反馈）/ 停止生成（AbortController）
 - [x] 猜你想问（确定性追问模板库，0 额外 LLM，拒答/越界不推荐）
 - [x] 拒答转人工出口（拨打 12345 / 复制问题 / 查看已收录政策）
+- [x] Function Calling tool loop（首轮 required + 参数校验 + 结构化错误回填 + max_rounds + trace）
+- [x] MCP server/client（同一批工具经 stdio 暴露，list_tools / call_tool 往返测试）
+- [x] Function Calling 对比评测（auto vs required，5 用例各 5/5；裸探测 auto 编造反例）
+- [ ] 工具鉴权/租户隔离、工具级超时重试熔断、MCP HTTP 部署形态
+- [ ] 把 `search_policy` 换成真实 `HybridRetriever`（当前实验用确定性数据先验证协议与 loop）
 - [ ] 接入更多事项 / 地区（配置化新增）
 - [x] 边聊边办优化：规则快速通道（跳过 LLM）+ 方案引用缓存（文档变更自动失效）+ 预检结果写回快照（刷新可恢复）+ 复核备注 + 上传限额（5 份 / 10MB）
 - [x] 接口级测试（FastAPI TestClient：路由 / SSE / 预检写回 / 限额）+ 修复初始化覆盖 localStorage 导致刷新不恢复会话的 bug
@@ -552,5 +588,6 @@ flowchart TD
 
 ## 求职与面试准备
 
+- [docs/function-calling-mcp.md](docs/function-calling-mcp.md)：Function Calling / MCP 最小实验（同一批工具两种接入、auto vs required 实测、面试口径）。
 - [docs/interview-prep-50.md](docs/interview-prep-50.md)：**AI / Agent 应用开发 50 题自测**——每题含参考答案、项目关联点、自评勾选（会讲 / 会写）；另附必背项目数字、诚实边界（Function Calling/MCP、微调、vLLM、PII 脱敏、OCR、checkpointer 外置等未做项）与 3 天冲刺安排。
 - 面试主打三件事：**评测驱动**（RAG 31/31、Recall@5 100%、MRR 0.935、6 组消融；预检 10/10；边聊边办 15/15）、**规则优先 + LLM 兜底**（预检从 4/10 收敛到 10/10、意图改写合并回滚 100%→93.5%）、**延迟优化**（首轮 1.93s→25ms/7.6ms；引用缓存命中 3.5ms/2.7ms）。
