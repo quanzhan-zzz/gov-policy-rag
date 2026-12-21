@@ -486,9 +486,65 @@
   .handoff-btn { border: 1px solid #fcd34d; background: #fff; color: #92400e; font-size: 12px; padding: 4px 11px; border-radius: 999px; cursor: pointer; text-decoration: none; font-family: inherit; }
   .handoff-btn:hover { background: #fef3c7; }
 
+  /* ---------- v0.10：Bad Case 回流工作台 ---------- */
+  .side-tab { font-size: 11.5px; white-space: nowrap; }
+  .side-tab .count-pill { margin-left: 3px; min-width: 15px; height: 15px; padding: 0 4px; font-size: 10px; }
+  .bad-toolbar { display: flex; flex-direction: column; gap: 6px; padding: 0 1px 6px; }
+  .bad-filters { display: flex; gap: 5px; }
+  .bad-select { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 5px 6px; background: #fff; color: #475569; font-size: 11.5px; font-family: inherit; }
+  .bad-refresh { border: 1px solid var(--line); background: #fff; color: #475569; border-radius: 8px; padding: 5px 8px; font-size: 11.5px; cursor: pointer; font-family: inherit; }
+  .bad-refresh:hover { border-color: #a8c0ff; color: var(--primary); }
+  .bad-items { display: flex; flex-direction: column; gap: 7px; }
+  .bad-card { border: 1px solid var(--line); background: #fff; border-radius: 12px; padding: 9px 10px; cursor: pointer; transition: .15s; }
+  .bad-card:hover { border-color: #b9ccff; box-shadow: 0 6px 16px rgba(36, 86, 230, .08); transform: translateY(-1px); }
+  .bad-card.promoted { background: #f0fdf4; border-color: #bbf7d0; }
+  .bad-card.ignored { background: #f8fafc; opacity: .75; }
+  .bad-card-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 5px; }
+  .bad-badge { display: inline-block; border-radius: 999px; padding: 1px 7px; font-size: 10px; line-height: 1.6; font-weight: 600; }
+  .bad-badge.src-feedback { background: #eef4ff; color: #2456e6; }
+  .bad-badge.src-refusal { background: #fffbeb; color: #b45309; }
+  .bad-badge.src-ungrounded { background: #fff7ed; color: #c2410c; }
+  .bad-badge.src-judge_mismatch { background: #f5f3ff; color: #6d28d9; }
+  .bad-badge.st-pending { background: #fff7ed; color: #c2410c; }
+  .bad-badge.st-promoted { background: #ecfdf5; color: #059669; }
+  .bad-badge.st-ignored { background: #f1f5f9; color: #64748b; }
+  .bad-question { font-size: 12.5px; font-weight: 600; color: #1e293b; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .bad-reason { font-size: 11px; color: #64748b; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bad-meta { font-size: 10.5px; color: #94a3b8; margin-top: 3px; }
+  .bc-mask { position: fixed; inset: 0; z-index: 74; background: rgba(15, 23, 42, .45); backdrop-filter: blur(2px); }
+  .bc-modal { position: fixed; z-index: 75; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(860px, 94vw); max-height: 90vh; display: flex; flex-direction: column; background: #fff; border-radius: 20px; box-shadow: 0 30px 80px rgba(15, 23, 42, .30); overflow: hidden; }
+  .bc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 22px 14px; border-bottom: 1px solid var(--line); }
+  .bc-body { padding: 18px 22px 22px; overflow-y: auto; }
+  .bc-case { display: flex; flex-direction: column; gap: 8px; background: #f8fafc; border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; }
+  .bc-kv-label { font-size: 11px; color: #94a3b8; font-weight: 700; letter-spacing: .03em; }
+  .bc-kv-value { font-size: 13px; color: #1e293b; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+  .bc-answer-box { max-height: 160px; overflow-y: auto; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .bc-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .bc-field { display: flex; flex-direction: column; gap: 5px; }
+  .bc-field.full { grid-column: 1 / -1; }
+  .bc-field label { font-size: 12px; color: #475569; font-weight: 600; }
+  .bc-field input, .bc-field select, .bc-field textarea { width: 100%; border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; color: var(--ink); font-family: inherit; font-size: 13px; line-height: 1.55; outline: none; }
+  .bc-field textarea { resize: vertical; }
+  .bc-field input:focus, .bc-field select:focus, .bc-field textarea:focus { border-color: #93b4ff; box-shadow: 0 0 0 4px rgba(59, 130, 246, .12); }
+  .bc-field input:disabled, .bc-field select:disabled, .bc-field textarea:disabled { background: #f8fafc; color: #64748b; }
+  .bc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .bc-btn { border: 1px solid var(--line); background: #fff; color: #334155; border-radius: 10px; padding: 9px 16px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .bc-btn:hover { border-color: #a8c0ff; color: var(--primary); }
+  .bc-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .bc-btn.primary:hover { filter: brightness(1.06); color: #fff; }
+  .bc-btn.danger { border-color: #fecaca; color: #dc2626; }
+  .bc-btn.danger:hover { background: #fef2f2; color: #dc2626; }
+  .bc-btn:disabled { opacity: .55; cursor: wait; }
+  @media (max-width: 640px) { .bc-form-grid { grid-template-columns: 1fr; } .bc-field.full { grid-column: auto; } }
+
+  .bad-fab { display: none; }
+  .side-close { display: none; }
   @media (max-width: 1280px) {
     .layout { grid-template-columns: minmax(0, 1fr) 392px; }
     .history-panel { display: none; }
+    .history-panel.overlay-open { display: flex; position: fixed; z-index: 60; left: 16px; top: 76px; bottom: 16px; width: min(320px, calc(100vw - 32px)); box-shadow: 0 24px 70px rgba(15, 23, 42, .28); }
+    .history-panel.overlay-open .side-close { display: grid; place-items: center; position: absolute; right: 10px; top: 10px; width: 26px; height: 26px; border: 0; border-radius: 8px; background: #f1f5f9; color: #64748b; cursor: pointer; font-family: inherit; z-index: 1; }
+    .bad-fab { display: inline-flex; align-items: center; gap: 5px; position: fixed; left: 16px; bottom: 108px; z-index: 55; border: 0; border-radius: 999px; padding: 9px 14px; background: #0f172a; color: #fff; font-size: 12.5px; font-weight: 700; box-shadow: 0 10px 24px rgba(15, 23, 42, .25); cursor: pointer; font-family: inherit; }
   }
 
   @media (max-width: 1060px) {
@@ -526,13 +582,36 @@
 
   <main class="layout">
     <aside class="history-panel" aria-label="对话历史与我的办事">
+      <button class="side-close" id="sideClose" type="button" aria-label="关闭侧栏">✕</button>
       <button class="new-chat-btn" id="newChatBtn" type="button">＋ 新对话</button>
       <div class="side-tabs">
         <button class="side-tab active" type="button" data-side="conv">对话历史</button>
         <button class="side-tab" type="button" data-side="task">我的办事</button>
+        <button class="side-tab" type="button" data-side="bad">问题回流 <span class="count-pill" id="badCount">0</span></button>
       </div>
       <div class="conv-list" id="convList"></div>
       <div class="conv-list" id="taskList" hidden></div>
+      <div class="conv-list" id="badCaseList" hidden>
+        <div class="bad-toolbar">
+          <div class="bad-filters">
+            <select class="bad-select" id="badStatus" aria-label="按状态筛选">
+              <option value="">全部状态</option>
+              <option value="pending">待处理</option>
+              <option value="promoted">已回流</option>
+              <option value="ignored">已忽略</option>
+            </select>
+            <select class="bad-select" id="badSource" aria-label="按来源筛选">
+              <option value="">全部来源</option>
+              <option value="feedback">用户点踩</option>
+              <option value="refusal">拒答</option>
+              <option value="ungrounded">依据不足</option>
+              <option value="judge_mismatch">Judge 不一致</option>
+            </select>
+          </div>
+          <button class="bad-refresh" id="badRefresh" type="button">↻ 刷新列表</button>
+        </div>
+        <div class="bad-items" id="badCaseItems"></div>
+      </div>
     </aside>
     <section class="chat-panel">
       <div class="messages" id="messages"></div>
@@ -560,6 +639,7 @@
     </aside>
   </main>
 
+  <button class="bad-fab" id="badCaseFab" type="button">问题回流 <span class="count-pill" id="badCaseFabCount">0</span></button>
   <div class="pc-mask" id="pcMask" hidden></div>
   <div class="pc-modal" id="pcModal" hidden>
     <div class="pc-head">
@@ -615,6 +695,63 @@
           <div class="as-drafts" id="asDrafts"></div>
           <div class="as-side-note">草稿保存在 Postgres 的 tool_drafts；重复提交按 request_id 幂等，审批记录保存在 tool_approvals。</div>
         </aside>
+      </div>
+    </div>
+  </section>
+  <div class="bc-mask" id="bcMask" hidden></div>
+  <section class="bc-modal" id="bcModal" hidden aria-label="Bad Case 回流审核">
+    <div class="bc-head">
+      <div>
+        <div class="drawer-title">Bad Case 回流审核</div>
+        <div class="drawer-sub" id="bcSub">从线上失败样本中补齐标准答案，再回流到评测集</div>
+      </div>
+      <button class="icon-btn" id="bcClose" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="bc-body">
+      <div class="bc-case" id="bcInfo"></div>
+      <div class="bc-form-grid">
+        <div class="bc-field full">
+          <label for="bcGold">标准答案 gold_answer *</label>
+          <textarea id="bcGold" rows="3" placeholder="写出人工确认后的标准回答"></textarea>
+        </div>
+        <div class="bc-field">
+          <label for="bcExpected">期望行为 expected_behavior</label>
+          <select id="bcExpected">
+            <option value="answer">answer · 正常回答</option>
+            <option value="direct">direct · 直接给出结论</option>
+            <option value="refuse">refuse · 应拒答</option>
+            <option value="clarify">clarify · 应澄清追问</option>
+          </select>
+        </div>
+        <div class="bc-field">
+          <label for="bcCategory">分类 category</label>
+          <input id="bcCategory" placeholder="例如 materials / policy_qa" />
+        </div>
+        <div class="bc-field">
+          <label for="bcDifficulty">难度 difficulty</label>
+          <select id="bcDifficulty">
+            <option value="easy">easy</option>
+            <option value="medium">medium</option>
+            <option value="hard">hard</option>
+          </select>
+        </div>
+        <div class="bc-field">
+          <label for="bcKeyPoints">必须包含要点（每行一个）</label>
+          <textarea id="bcKeyPoints" rows="3" placeholder="answer / direct 题至少填写 1 个要点"></textarea>
+        </div>
+        <div class="bc-field full">
+          <label for="bcMustNot">禁止出现 / 常见错误（每行一个）</label>
+          <textarea id="bcMustNot" rows="2" placeholder="可选，例如：只需身份证"></textarea>
+        </div>
+        <div class="bc-field full">
+          <label for="bcNote">审核备注</label>
+          <input id="bcNote" placeholder="记录判断依据，例如：原回答遗漏承诺书" />
+        </div>
+      </div>
+      <div class="bc-actions">
+        <button class="bc-btn primary" id="bcPromote" type="button">回流评测集</button>
+        <button class="bc-btn danger" id="bcIgnore" type="button">忽略</button>
+        <button class="bc-btn" id="bcReopen" type="button" hidden>重新打开</button>
       </div>
     </div>
   </section>
@@ -1014,6 +1151,33 @@
   let turnCount = 0;   // 当前会话已渲染的轮数（= 下一轮的 turn_index，用于反馈）
   const convListEl = $('#convList');
   const taskListEl = $('#taskList');
+  const badCaseListEl = $('#badCaseList');
+  const badCaseItemsEl = $('#badCaseItems');
+  const badCountEl = $('#badCount');
+  const badCaseFab = $('#badCaseFab');
+  const badCaseFabCount = $('#badCaseFabCount');
+  const historyPanelEl = document.querySelector('.history-panel');
+  const sideClose = $('#sideClose');
+  const badStatusFilter = $('#badStatus');
+  const badSourceFilter = $('#badSource');
+  const badRefreshBtn = $('#badRefresh');
+  const bcMask = $('#bcMask');
+  const bcModal = $('#bcModal');
+  const bcClose = $('#bcClose');
+  const bcSub = $('#bcSub');
+  const bcInfo = $('#bcInfo');
+  const bcGold = $('#bcGold');
+  const bcExpected = $('#bcExpected');
+  const bcCategory = $('#bcCategory');
+  const bcDifficulty = $('#bcDifficulty');
+  const bcKeyPoints = $('#bcKeyPoints');
+  const bcMustNot = $('#bcMustNot');
+  const bcNote = $('#bcNote');
+  const bcPromote = $('#bcPromote');
+  const bcIgnore = $('#bcIgnore');
+  const bcReopen = $('#bcReopen');
+  let badCases = [];
+  let currentBadCase = null;
   const newChatBtn = $('#newChatBtn');
   const ACTIVE_CONV_KEY = 'policyrag_active_conv';
 
@@ -2071,13 +2235,259 @@
     }
   }
 
+  /* ---------- Bad Case 回流工作台 ---------- */
+  const BAD_SOURCE_LABELS = {
+    feedback: '用户点踩',
+    refusal: '拒答',
+    ungrounded: '依据不足',
+    judge_mismatch: 'Judge 不一致'
+  };
+  const BAD_STATUS_LABELS = { pending: '待处理', promoted: '已回流', ignored: '已忽略' };
+
+  function badSourceLabel(source) {
+    return BAD_SOURCE_LABELS[source] || source || '未知来源';
+  }
+
+  function badStatusLabel(status) {
+    return BAD_STATUS_LABELS[status] || status || '待处理';
+  }
+
+  async function loadBadCases() {
+    if (!badCaseListEl || !badCaseItemsEl) return { cases: [] };
+    const params = new URLSearchParams();
+    if (badStatusFilter && badStatusFilter.value) params.set('status', badStatusFilter.value);
+    if (badSourceFilter && badSourceFilter.value) params.set('source', badSourceFilter.value);
+    params.set('limit', '100');
+    if (!badCaseItemsEl.children.length) {
+      badCaseItemsEl.innerHTML = '<div class="conv-empty">加载中…</div>';
+    }
+    try {
+      const r = await fetch('/bad-cases?' + params.toString());
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      if (badCountEl) badCountEl.textContent = String(data.pending || 0);
+      if (badCaseFabCount) badCaseFabCount.textContent = String(data.pending || 0);
+      badCases = data.cases || [];
+      renderBadCaseList(data);
+      return data;
+    } catch (e) {
+      badCaseItemsEl.innerHTML = '<div class="conv-empty">问题回流加载失败<br>' + escapeHtml(e.message || e) + '</div>';
+      return { cases: [] };
+    }
+  }
+
+  function renderBadCaseList(data) {
+    if (!badCaseItemsEl) return;
+    const cases = (data && data.cases) || [];
+    badCases = cases;
+    if (!cases.length) {
+      badCaseItemsEl.innerHTML = '<div class="conv-empty">暂无符合条件的 Bad Case<br>点踩反馈、拒答、grounded=false 和 Judge 不一致会自动汇入</div>';
+      return;
+    }
+    badCaseItemsEl.innerHTML = cases.map((c) => {
+      const source = String(c.source || 'unknown');
+      const status = String(c.status || 'pending');
+      const srcClass = Object.prototype.hasOwnProperty.call(BAD_SOURCE_LABELS, source) ? source : 'feedback';
+      const stClass = Object.prototype.hasOwnProperty.call(BAD_STATUS_LABELS, status) ? status : 'pending';
+      const reason = [c.reason, c.comment].filter(Boolean).join(' · ') || '未填写原因';
+      return '<div class="bad-card ' + stClass + '" data-case-id="' + escapeHtml(c.case_id) + '">' +
+        '<div class="bad-card-top">' +
+          '<span class="bad-badge src-' + srcClass + '">' + escapeHtml(badSourceLabel(source)) + '</span>' +
+          '<span class="bad-badge st-' + stClass + '">' + escapeHtml(badStatusLabel(status)) + '</span>' +
+          (c.trace_id ? '<span class="bad-meta" style="margin:0 0 0 auto;">trace ' + escapeHtml(String(c.trace_id).slice(0, 10)) + '</span>' : '') +
+        '</div>' +
+        '<div class="bad-question" title="' + escapeHtml(c.question || '') + '">' + escapeHtml(c.question || '（无问题文本）') + '</div>' +
+        '<div class="bad-reason" title="' + escapeHtml(reason) + '">' + escapeHtml(reason) + '</div>' +
+        '<div class="bad-meta">' + escapeHtml(formatConvTime(c.created_at)) + (c.question_id ? ' · 评测题 ' + escapeHtml(c.question_id) : '') + '</div>' +
+      '</div>';
+    }).join('');
+    badCaseItemsEl.querySelectorAll('.bad-card').forEach((el) => {
+      el.addEventListener('click', () => openBadCaseReview(el.dataset.caseId));
+    });
+  }
+
+  function setBadCaseFormLocked(locked) {
+    [bcGold, bcExpected, bcCategory, bcDifficulty, bcKeyPoints, bcMustNot, bcNote].forEach((el) => {
+      if (el) el.disabled = locked;
+    });
+  }
+
+  async function openBadCaseReview(caseId) {
+    let c = badCases.find((item) => item.case_id === caseId);
+    if (!c) {
+      await loadBadCases();
+      c = badCases.find((item) => item.case_id === caseId);
+    }
+    if (!c) {
+      toast('Bad Case 不存在或已被筛选掉', false);
+      return;
+    }
+    currentBadCase = c;
+    const source = String(c.source || 'unknown');
+    const status = String(c.status || 'pending');
+    const grounded = c.grounded === true ? 'true' : (c.grounded === false ? 'false' : '—');
+    const citationCount = Array.isArray(c.citations) ? c.citations.length : 0;
+    bcSub.textContent = c.case_id + ' · ' + badSourceLabel(source) + ' · ' + badStatusLabel(status) +
+      (c.question_id ? ' · 评测题 ' + c.question_id : '');
+    bcInfo.innerHTML =
+      '<div><div class="bc-kv-label">用户问题</div><div class="bc-kv-value">' + escapeHtml(c.question || '（空）') + '</div></div>' +
+      '<div><div class="bc-kv-label">当前回答</div><div class="bc-kv-value bc-answer-box">' + escapeHtml(c.answer || '（空）') + '</div></div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;font-size:11.5px;color:#64748b;line-height:1.6;">' +
+        '<span>原因：' + escapeHtml(c.reason || '—') + '</span>' +
+        '<span>评论：' + escapeHtml(c.comment || '—') + '</span>' +
+        '<span>grounded：' + escapeHtml(grounded) + '</span>' +
+        '<span>引用：' + citationCount + ' 条</span>' +
+        '<span>trace：' + escapeHtml(c.trace_id || '—') + '</span>' +
+      '</div>';
+    bcGold.value = c.gold_answer || '';
+    bcExpected.value = c.expected_behavior || (source === 'refusal' ? 'refuse' : 'answer');
+    bcCategory.value = c.category || source || 'bad_case';
+    bcDifficulty.value = c.difficulty || 'medium';
+    bcKeyPoints.value = Array.isArray(c.key_points) ? c.key_points.join('\n') : '';
+    bcMustNot.value = Array.isArray(c.must_not) ? c.must_not.join('\n') : '';
+    bcNote.value = c.review_note || '';
+    const locked = status === 'promoted' || status === 'ignored';
+    setBadCaseFormLocked(locked);
+    if (bcPromote) bcPromote.hidden = locked;
+    if (bcIgnore) bcIgnore.hidden = locked;
+    if (bcReopen) bcReopen.hidden = status !== 'ignored';
+    bcMask.hidden = false;
+    bcModal.hidden = false;
+  }
+
+  function closeBadCaseModal() {
+    if (bcMask) bcMask.hidden = true;
+    if (bcModal) bcModal.hidden = true;
+    currentBadCase = null;
+  }
+
+  function splitLines(value) {
+    return String(value || '').split(/\n/).map((x) => x.trim()).filter(Boolean);
+  }
+
+  async function submitBadCasePromote() {
+    if (!currentBadCase) return;
+    const gold = bcGold.value.trim();
+    const expected = bcExpected.value || 'answer';
+    const keyPoints = splitLines(bcKeyPoints.value);
+    if (!gold) {
+      toast('请填写标准答案 gold_answer', false);
+      bcGold.focus();
+      return;
+    }
+    if ((expected === 'answer' || expected === 'direct') && !keyPoints.length) {
+      toast('answer / direct 题至少填写 1 个 key_point', false);
+      bcKeyPoints.focus();
+      return;
+    }
+    const payload = {
+      gold_answer: gold,
+      key_points: keyPoints,
+      expected_behavior: expected,
+      category: bcCategory.value.trim() || currentBadCase.category || 'bad_case',
+      difficulty: bcDifficulty.value || 'medium',
+      must_not: splitLines(bcMustNot.value),
+      note: bcNote.value.trim()
+    };
+    const caseId = currentBadCase.case_id;
+    bcPromote.disabled = true;
+    const oldText = bcPromote.textContent;
+    bcPromote.textContent = '回流中…';
+    try {
+      const r = await fetch('/bad-cases/' + encodeURIComponent(caseId) + '/promote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      toast(data.reused ? '该样本已回流过，无需重复写入' : '已回流到评测集，可用 --include-promoted 回归');
+      closeBadCaseModal();
+      await loadBadCases();
+    } catch (e) {
+      toast('回流失败：' + (e.message || e), false);
+    } finally {
+      bcPromote.disabled = false;
+      bcPromote.textContent = oldText;
+    }
+  }
+
+  async function ignoreBadCase(caseId) {
+    const id = caseId || (currentBadCase && currentBadCase.case_id);
+    if (!id) return;
+    if (!confirm('确定忽略这条 Bad Case？之后可在「已忽略」里重新打开。')) return;
+    if (bcIgnore) bcIgnore.disabled = true;
+    try {
+      const r = await fetch('/bad-cases/' + encodeURIComponent(id) + '/ignore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: bcNote ? bcNote.value.trim() : '' })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      toast('已忽略该 Bad Case');
+      closeBadCaseModal();
+      await loadBadCases();
+    } catch (e) {
+      toast('忽略失败：' + (e.message || e), false);
+    } finally {
+      if (bcIgnore) bcIgnore.disabled = false;
+    }
+  }
+
+  async function reopenBadCase(caseId) {
+    const id = caseId || (currentBadCase && currentBadCase.case_id);
+    if (!id) return;
+    if (bcReopen) bcReopen.disabled = true;
+    try {
+      const r = await fetch('/bad-cases/' + encodeURIComponent(id) + '/reopen', { method: 'POST' });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      toast('已重新打开，可继续回流');
+      closeBadCaseModal();
+      await loadBadCases();
+    } catch (e) {
+      toast('重新打开失败：' + (e.message || e), false);
+    } finally {
+      if (bcReopen) bcReopen.disabled = false;
+    }
+  }
+
+  if (badRefreshBtn) badRefreshBtn.addEventListener('click', loadBadCases);
+  if (badStatusFilter) badStatusFilter.addEventListener('change', loadBadCases);
+  if (badSourceFilter) badSourceFilter.addEventListener('change', loadBadCases);
+  if (bcClose) bcClose.addEventListener('click', closeBadCaseModal);
+  if (bcMask) bcMask.addEventListener('click', closeBadCaseModal);
+  if (bcPromote) bcPromote.addEventListener('click', submitBadCasePromote);
+  if (bcIgnore) bcIgnore.addEventListener('click', () => ignoreBadCase());
+  if (bcReopen) bcReopen.addEventListener('click', () => reopenBadCase());
+  function openBadCaseSide() {
+    if (!historyPanelEl) return;
+    if (window.matchMedia && window.matchMedia('(max-width: 1280px)').matches) {
+      historyPanelEl.classList.add('overlay-open');
+    }
+    const badTab = document.querySelector('.side-tab[data-side="bad"]');
+    if (badTab) badTab.click();
+  }
+  if (badCaseFab) badCaseFab.addEventListener('click', openBadCaseSide);
+  if (sideClose) sideClose.addEventListener('click', () => {
+    if (historyPanelEl) historyPanelEl.classList.remove('overlay-open');
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (bcModal && !bcModal.hidden) closeBadCaseModal();
+    else if (historyPanelEl) historyPanelEl.classList.remove('overlay-open');
+  });
+
   document.querySelectorAll('.side-tab').forEach((t) => {
     t.addEventListener('click', () => {
       document.querySelectorAll('.side-tab').forEach((x) => x.classList.toggle('active', x === t));
       const side = t.dataset.side;
       convListEl.hidden = side !== 'conv';
       if (taskListEl) taskListEl.hidden = side !== 'task';
+      if (badCaseListEl) badCaseListEl.hidden = side !== 'bad';
       if (side === 'task') loadTasks();
+      if (side === 'bad') loadBadCases();
     });
   });
 
@@ -2481,6 +2891,7 @@
   renderInspectorEmpty();
   loadDocuments();
   loadTasks();
+  loadBadCases();
   // 先记住刷新前的 active 会话 id（loadConversations 内部可能在列表里同步 active 状态）
   let savedConvId = null;
   try { savedConvId = localStorage.getItem(ACTIVE_CONV_KEY); } catch (e) {}

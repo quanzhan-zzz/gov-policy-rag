@@ -1,6 +1,6 @@
 # 政务政策智能问答 RAG
 
-> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强；另有 **Function Calling / MCP 实验 + 首页「AI 工具助手」**（真实 `HybridRetriever` + 写操作人工审批/幂等 + Postgres 草稿/审计闭环）；可观测性支持 **Langfuse/OTel（可选）+ 本地 JSONL trace**，评测集 50 题 + LLM judge 人工校准流程。
+> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强；另有 **Function Calling / MCP 实验 + 首页「AI 工具助手」**（真实 `HybridRetriever` + 写操作人工审批/幂等 + Postgres 草稿/审计闭环）；并带 **Bad Case 回流工作台**（点踩/拒答/`grounded=false`/judge 不一致 → 人工补 `gold_answer` → promoted 评测题 → 回归）；可观测性支持 **Langfuse/OTel（可选）+ 本地 JSONL trace**，评测集 50 题 + LLM judge 人工校准流程。
 
 ## 架构
 
@@ -49,22 +49,23 @@ src/policy_rag/
 ├── documents.py         # 文档管理：后台上传入库（进度回调）+ 删除 + 重建 BM25
 ├── conversation.py      # ConversationStore：多轮会话历史（Redis LIST，TTL 7 天；不可用退内存）
 ├── feedback.py          # FeedbackStore：答案反馈（👍/👎 + 原因，HASH，TTL 7 天；统计）
+├── bad_cases.py         # Bad Case 回流：聚合反馈/拒答/ungrounded/judge 不一致 → 人工复核 → promoted 评测题
 ├── suggestions.py       # 猜你想问：按话题的确定性追问模板库（0 额外 LLM）
 ├── tools/               # Function Calling / MCP（5 只读 + 2 写工具、真实检索、写审批、assistant_service/store）
 ├── llm_cache.py         # LLMCache：normalize/rewrite 的 LLM JSON 缓存（Redis，TTL 24h；不可用退内存）
 ├── job_store.py         # JobStore：上传任务状态（Redis HASH，TTL 24h；不可用退内存）
 └── api/
-    ├── main.py          # FastAPI：/chat /chat/stream /chat/regenerate /apply（列表/快照/卡片内预检）/precheck（列表/复核）/feedback /documents*
-    └── static/index.html  # 单文件前端（对话 + 两事项卡片 + 我的办事 + 反馈 + 导出 + 知识库 + 检索校验）
+    ├── main.py          # FastAPI：/chat /chat/stream /chat/regenerate /apply /precheck /feedback /bad-cases /documents*
+    └── static/index.html  # 单文件前端（对话 + 两事项卡片 + 我的办事 + 问题回流 + 反馈 + 导出 + 知识库 + 检索校验）
 scripts/
 ├── ingest.py            # 入库脚本（--dry-run 只分块）
-├── run_eval.py          # 评测（--concurrency 并发、--results 自定义明细）+ 生成 report.md
+├── run_eval.py          # 评测（--concurrency 并发、--results 自定义明细、--include-promoted 合并回流题）+ 生成 report.md
 ├── run_ablation.py      # 6 组消融实验 → data/eval/ablation/summary.md
 ├── run_precheck_eval.py # 预检 Multi-Agent 10 case 评测 → data/eval/precheck_report.md
 ├── run_apply_eval.py    # 边聊边办 15 场景评测（两事项）→ data/eval/apply_report.md
 ├── run_tool_eval.py     # Function Calling 6 用例 × (auto/required) + 真实 HybridRetriever → data/eval/tool_call_report.md
 └── run_judge_calibration.py # LLM judge 人工校准：一致率/kappa/混淆矩阵 + 人工复核 CSV
-tests/                   # pytest 100 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/猜你想问/重答/工具与 MCP/工具助手 API/Postgres/observability/校准）
+tests/                   # pytest 106 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/问题回流/列表/猜你想问/重答/工具与 MCP/工具助手 API/Postgres/observability/校准）
 data/
 ├── raw/                 # 放公开政策文件（pdf/docx/html/txt）
 ├── processed/           # chunks.jsonl / bm25.pkl（自动生成）
@@ -78,6 +79,8 @@ data/
     ├── judge_calibration_report.md # 种子校准报告（一致率/kappa/混淆矩阵）
     ├── judge_calibration_results.jsonl # 校准逐条结果
     ├── manual_review_template.csv # 真实评测抽样的待人工复核表
+    ├── bad_case_decisions.json    # Bad Case 人工决策（运行期生成，已 gitignore）
+    ├── promoted_questions.jsonl   # 回流评测题（运行期生成，已 gitignore）
     └── ablation/        # 6 组消融：summary.md + 每组 md/jsonl
 ```
 
@@ -182,6 +185,7 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 - **边聊边办（两事项）**（同一个输入框；示例 chip 或输入「我想申请公租房」/「我想确认个体工商户信息」）：一次列出缺失槽位 → 补齐后生成**材料清单 / 办理路径 / 条件核对提示 / 时限 / 办理指引（办理地点·时间·咨询投诉电话）/ 政策原文引用**卡片；公租房可在卡片内上传材料（≤5 份、≤10MB）调 Multi-Agent 预检（写回快照、刷新可恢复）；个体工商户信息确认（政策原文办理材料表为空）显示「无需材料预检」并由接口拦截；可随时改口纠错、切换事项（办中说另一个事项自动清空重开）、问政策（任务保留）或说「不办了」退出（截图见下）
 - **我的办事 + 导出**（左栏「我的办事」标签）：聚合 `GET /apply`（办事任务）与 `GET /precheck`（预检单）按时间倒序展示事项/状态/进度 → 点办事任务恢复对话卡片，点预检单弹窗看完整报告；方案与预检报告支持**复制 Markdown / 下载 .md**；删会话时联动清理办事快照与反馈
 - **答案反馈**：每条回答（问答 / 办事）下方「👍 有帮助 / 👎 没帮助」+ 原因（答非所问·答案有误 / 引用错误 / 信息过时 / 其他）+ 备注 → `POST /feedback` 存 Redis，刷新回显；`GET /feedback/stats` 聚合好评率、原因分布、模式分布
+- **Bad Case 回流工作台**（左栏「问题回流」标签）：自动聚合点踩反馈、拒答、`grounded=false` 与 judge 人工校准不一致样本；按状态/来源筛选 → 点开审核弹窗查看当前问题/回答/原因/trace → 人工补 `gold_answer / key_points / expected_behavior / must_not` → 回流到 `data/eval/promoted_questions.jsonl`，支持忽略/重新打开与幂等写入；基础 50 题不被污染，用 `scripts/run_eval.py --include-promoted` 纳入回归
 - **引用原文定位**：RAG 来源卡片、边聊边办方案引用、预检报告引用上的「查看原文 ›」→ 打开知识库抽屉跳到对应文档分块并**高亮居中**（`GET /documents/{id}` 分块详情）
 - **回答操作条**：每条回答「📋 复制回答 / ↻ 重答」——重答仅对**最后一轮政策问答**生效（`POST /chat/regenerate` 流式重生成、**原地替换**该轮、不新增轮次、清除旧反馈）；生成中输入区出现「■ 停止」，点击 `AbortController` 中断流并标「已停止生成（本轮未写入历史）」
 - **猜你想问**：回答下方 2–3 条追问（按话题确定性模板库，0 额外 LLM；剔除与原问题重复的），点击直接提问
@@ -218,6 +222,10 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 | POST | `/precheck/{case_id}/review` | 人工复核：body `{decision: approve\|needs_info\|reject, comment?}`；`Command(resume=...)` 恢复图，返回最终报告（`final_report.status=reviewed`） |
 | POST | `/feedback` | 答案反馈：body `{conversation_id, turn_index, vote: up\|down, reason?, comment?}`（reason ∈ `wrong_answer / bad_citation / outdated / other`）；同轮重复提交覆盖 |
 | GET | `/feedback/stats` | 反馈聚合：`total / up / down / positive_rate / by_reason / by_mode / recent` |
+| GET | `/bad-cases` | Bad Case 回流列表：query `status=pending\|promoted\|ignored`、`source=feedback\|refusal\|ungrounded\|judge_mismatch`、`limit`；返回 `cases / total / pending / by_source / backend` |
+| POST | `/bad-cases/{case_id}/promote` | 人工回流评测集：body `{gold_answer, key_points, expected_behavior, category?, difficulty?, must_not?, note?}`；写入 `promoted_questions.jsonl`，同一 `case_id` 幂等 |
+| POST | `/bad-cases/{case_id}/ignore` | 忽略样本：body `{note?}`；已回流样本不能忽略 |
+| POST | `/bad-cases/{case_id}/reopen` | 重新打开已忽略样本，恢复为 `pending` |
 | POST | `/assistant/run` | 工具助手：跑 Function Calling tool loop；只读工具直接返回；写工具返回 `pending_confirmation`（不自动执行）；`request_id` 幂等 |
 | POST | `/assistant/confirm` | 人工确认/拒绝审批单：body `{confirmation_id, approve, note?}`；服务端只按已保存审批单执行，重复确认幂等，拒绝永不写入 |
 | GET | `/assistant/drafts` | 已确认材料清单草稿（Postgres `tool_drafts`，`request_id` 唯一，返回 backend） |
@@ -562,6 +570,10 @@ flowchart TD
 # 50 题评测（可选 --session-id 用 Langfuse 过滤）
 .venv/bin/python scripts/run_eval.py --session-id eval-local
 
+# 50 题 + Bad Case 回流题（回流题单独落盘，不污染基线）
+.venv/bin/python scripts/run_eval.py --include-promoted \
+  --out data/eval/report-with-promoted.md
+
 # 种子 judge 校准
 .venv/bin/python scripts/run_judge_calibration.py \
   --out data/eval/judge_calibration_report.md
@@ -590,6 +602,7 @@ flowchart TD
 - **热点计算走缓存、规则能定的不调 LLM**：方案引用分块与用户无关 → 进程内 TTL 缓存 + 文档变更回调失效；槽位抽取规则优先，纯发起指令/常见回答/社交句不调 LLM（首轮 1.93s → 25ms / 7.6ms）。
 - **事项配置化而不是 if/else 堆分支**：`matters.py` 里每个事项 = 槽位 + 规则抽取 + 方案生成 + 引用关键词 + 办理指引解析；`ApplyNodes`/`ApplyService` 保持通用，新增事项不改图与服务（已用第二事项「个体工商户信息确认」验证）。
 - **产品闭环靠反馈 + 我的办事**：反馈 HASH（谁/哪轮/原因）驱动 `feedback/stats`；`policyrag:apply:idx` / `policyrag:precheck:idx` 让办事记录可发现，删会话联动清理快照与反馈；导出把结果带到线下（Markdown 复制/下载）。
+- **Bad Case 单独回流、不污染基线**：点踩/拒答/`grounded=false`/judge 不一致统一进工作台，人工补 gold answer 后才写入 `promoted_questions.jsonl`；`run_eval.py --include-promoted` 按 id 合并，改 Prompt 前先看回归，不拿线上单条反馈直接赌全局效果。
 - **重答是原地替换而不是追加**：同一问题重答不应在历史里多出一轮；`replace_last` 同时更新短历史（追问改写用）与完整轮次（界面恢复用），并清掉该轮旧反馈。
 - **停止生成宁可不落库也不存半截答案**：`AbortController` 断开流后该轮不写历史（UI 明确提示）；重答被中止时保留原回答，避免半截回答污染多轮上下文。
 - **Function Calling 与图编排并存**：工具实现只有一份（`policy_tools.py`，5 只读 + 2 写），既能映射成 OpenAI tools 跑 tool loop，也能通过 MCP 暴露给任意 host；写操作在执行前必须过 `confirm_write`，业务流程仍用显式图保证可控可测。
@@ -639,11 +652,13 @@ flowchart TD
 - [ ] 预检 checkpoint 外置（Redis/Postgres checkpointer，支持服务重启后续审）
 - [ ] 预检 OCR（扫描件）+ 扩充真实材料评测集
 - [x] Langfuse v5 tracing（可选 SDK / OTel）+ 本地 JSONL trace + graph/LLM/eval/feedback scores
+- [x] Bad Case 回流工作台（点踩/拒答/grounded=false/judge 不一致 → 人工复核 → `promoted_questions.jsonl` → `run_eval.py --include-promoted` 回归；JSON 单机持久化 + 幂等/忽略/重开）
 - [ ] 继续扩充到 150 题 + 对真实抽样 20 条做独立人工复核（种子校准已跑通）
 
 ## 求职与面试准备
 
 - [docs/function-calling-mcp.md](docs/function-calling-mcp.md)：Function Calling / MCP 最小实验（同一批工具两种接入、auto vs required 实测、面试口径）。
 - [docs/observability.md](docs/observability.md)：Langfuse Tracing 与本地 JSONL、span/score/脱敏、eval trace 与 judge 人工校准流程。
+- [docs/bad-case-workbench.md](docs/bad-case-workbench.md)：Bad Case 聚合来源、状态机、接口、promoted 评测集回归、面试口径与当前边界。
 - [docs/interview-prep-50.md](docs/interview-prep-50.md)：**AI / Agent 应用开发 50 题自测**——每题含参考答案、项目关联点、自评勾选（会讲 / 会写）；另附必背项目数字、诚实边界（Function Calling/MCP、微调、vLLM、PII 脱敏、OCR、checkpointer 外置等未做项）与 3 天冲刺安排。
 - 面试主打三件事：**评测驱动**（RAG 50/50、Recall@5 100%、MRR 0.964、历史 6 组消融；预检 10/10；边聊边办 15/15；judge 种子校准 kappa 1.0）、**规则优先 + LLM 兜底**（预检从 4/10 收敛到 10/10、意图改写合并回滚 100%→93.5%）、**延迟优化**（历史 P50 9.0→7.2s；边聊首轮 1.93s→25ms/7.6ms；引用缓存命中 3.5ms/2.7ms）。

@@ -183,6 +183,36 @@ def _evaluate_item_body(pipeline, llm: LLMClient, item: dict) -> dict:
     }
 
 
+def load_eval_items(
+    questions_path: str | Path,
+    *,
+    include_promoted: bool = False,
+    promoted_path: str | Path = "data/eval/promoted_questions.jsonl",
+) -> list[dict]:
+    """读取基础评测集；可选按 id 合并 Bad Case 回流题（不修改基础文件）。"""
+    items: list[dict] = []
+    with open(questions_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                items.append(json.loads(line))
+    if not include_promoted:
+        return items
+    path = Path(promoted_path)
+    if not path.exists():
+        print(f"promoted 文件不存在，跳过：{path}")
+        return items
+    base_count = len(items)
+    by_id = {item["id"]: item for item in items}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            item = json.loads(line)
+            by_id[item["id"]] = item
+    items = list(by_id.values())
+    print(f"included promoted questions: {len(items) - base_count}（base {base_count}）")
+    return items
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--questions", default="data/eval/questions.jsonl")
@@ -191,6 +221,8 @@ def main() -> None:
     parser.add_argument("--results", default="", help="逐题结果 jsonl 路径（默认与 --out 同目录的 results.jsonl）")
     parser.add_argument("--concurrency", type=int, default=1, help="并发评测线程数（默认 1；3 左右可把 50 题从 ~6 分钟压到 ~2 分钟）")
     parser.add_argument("--session-id", default="", help="Langfuse session_id（默认 eval-时间戳）")
+    parser.add_argument("--include-promoted", action="store_true", help="合并 Bad Case 回流题 promoted_questions.jsonl")
+    parser.add_argument("--promoted", default="data/eval/promoted_questions.jsonl")
     args = parser.parse_args()
 
     settings = get_settings()
@@ -199,12 +231,11 @@ def main() -> None:
     if args.concurrency > 1:
         _warmup_pipeline(pipeline)
 
-    items: list[dict] = []
-    with open(args.questions, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                items.append(json.loads(line))
+    items = load_eval_items(
+        args.questions,
+        include_promoted=args.include_promoted,
+        promoted_path=args.promoted,
+    )
     if args.limit:
         items = items[: args.limit]
     if not items:

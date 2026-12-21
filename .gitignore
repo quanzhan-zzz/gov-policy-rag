@@ -12,3 +12,5 @@ data/eval/results.jsonl
 
 .DS_Store
 data/traces/
+data/eval/bad_case_decisions.json
+data/eval/promoted_questions.jsonl

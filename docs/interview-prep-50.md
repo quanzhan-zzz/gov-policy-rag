@@ -1,7 +1,7 @@
 # AI / Agent 应用开发 · 求职 50 题自测
 
 > 适用岗位：**AI 应用开发 / Agent 开发 / RAG 工程师 / 大模型应用工程师**（算法/训练岗另需补微调、数学与训练工程）。
-> 配套项目：[gov-policy-rag](https://github.com/quanzhan-zzz/gov-policy-rag)（RAG 问答 + 边聊边办 + Multi-Agent 预检）。
+> 配套项目：[gov-policy-rag](https://github.com/quanzhan-zzz/gov-policy-rag)（RAG 问答 + 边聊边办 + Multi-Agent 预检 + Bad Case 回流工作台）。
 >
 > **用法**：先合上「参考答案」口述 60–90 秒，再对照；每题标 `☐ 会讲`（能口述）/ `☐ 会写`（能手写代码或伪代码）。
 > 面试前目标：**必背数字全对；Q1–Q40 至少「会讲」；标注「项目没做」的题要能诚实说出差距与补法。**
@@ -18,7 +18,8 @@
 | 边聊边办（`run_apply_eval.py`） | **15/15**（公租房 11 + 个体工商户 4），总耗时 10.8s（其中 ~9s 为首次加载本地模型） |
 | 延迟优化（本机 `/chat` 实测） | 首轮 1.93s → **25ms**（公租房）/ **7.6ms**（个体户）；出方案 5.48s → **2.74s**（公租房）/2.52s（个体户）；改口重算（缓存命中）**3.5ms** / 新会话 2.7ms |
 | 防幻觉/拒答 | 依据校验不通过 → 严格模式重答 1 次 → 仍不通过带风险输出；无相关分块 → `refuse` |
-| 测试 | **100 个 pytest**（含 FastAPI TestClient 接口级、Postgres 持久化、observability、校准）；Playwright E2E 实测 0 JS 错误 |
+| 测试 | **106 个 pytest**（含 FastAPI TestClient 接口级、Postgres 持久化、observability、校准、Bad Case 回流）；Playwright E2E 实测 0 JS 错误 |
+| Bad Case 回流 | 4 类来源（点踩/拒答/grounded=false/judge 不一致）→ 人工补 gold answer → `promoted_questions.jsonl`；基线 50 题不污染，`--include-promoted` 回归；JSON 决策存储 + 幂等/忽略/重开 |
 | 事件与缓存 | normalize/rewrite 并行 + verify 只送引用分块 + Redis LLM 缓存：P50 9.0→7.2s，P95 12.6→10.2s |
 | 失败回滚故事 | 意图+改写合并为 1 次 LLM 调用：通过率 100%→**93.5%** → 回滚并留回归单测 |
 | 预检收敛故事 | LLM 一致性复核臆造 `unverifiable` → 首轮 **4/10**；收敛为只接受 `inconsistent` 后 **10/10** |
@@ -233,7 +234,7 @@
 
 ### Q48. 如何写 Agent 的测试？单测/接口级/E2E/评测分别测什么？ ☐ 会讲
 **答**：单测测确定性逻辑（分块、规则、状态路由、缓存）；接口级测协议与错误码（TestClient）；E2E 测浏览器交互（Playwright）；评测脚本测真实 LLM 的端到端质量与回归（与 pytest 分离，避免外部抖动）。
-**项目**：**100 个 pytest**（chunker/retrieval/graph+cache/conversation/redis/precheck graph/apply flow/两事项/反馈/猜你想问/重答/接口级/工具助手/Postgres/可观测性/校准）；`run_eval.py`（50 题）、`run_precheck_eval.py`（10）、`run_apply_eval.py`（15）、`run_judge_calibration.py`（15）；Playwright 验证过引用定位/重答/停止/拒答出口/工具助手审批等（0 JS 错误）。
+**项目**：**106 个 pytest**（chunker/retrieval/graph+cache/conversation/redis/precheck graph/apply flow/两事项/反馈/问题回流/猜你想问/重答/接口级/工具助手/Postgres/可观测性/校准）；`run_eval.py`（50 题）、`run_precheck_eval.py`（10）、`run_apply_eval.py`（15）、`run_judge_calibration.py`（15）；Playwright 验证过引用定位/重答/停止/拒答出口/工具助手审批等（0 JS 错误）。
 
 ### Q49. 流量涨 100 倍，哪些会先出事？演进路径？ ☐ 会讲
 **答**：先出事的是单点与同步依赖：单进程 API、CPU 上的 embedding/reranker（每个 worker ~1.1GB+）、第三方 LLM 限流、SSE 长连接占资源、Redis/DB 单实例、同步预检占线程。演进：多 worker/容器 + 队列削峰 + GPU/批量推理（vLLM）+ 缓存分层 + 索引调参/分库 + 限流降级 + 异步化预检。
@@ -245,6 +246,11 @@
 2. **检查点与任务执行外置**（预检 checkpointer 换 Redis/Postgres；上传/预检进 RQ/Celery）→ 重启可续审、可重试、多 worker 一致；
 3. **可观测 + 安全合规先行**（Langfuse/OTel、token 成本、PII 脱敏、失败注入演练）→ 上线有据可查，面试也显成熟。
 （另可提：Function Calling/MCP 作为标准工具接口，和 LangGraph 编排解耦。）
+
+### Q50+（项目追问）. Bad Case 回流怎么做？为什么不能直接改线上 Prompt？ ☐ 会讲
+**答**：线上失败样本不能直接拿来改 Prompt，否则只验证了单个 case，可能把原来的回归集改坏，而且无法回滚。正确闭环是：先聚合失败信号（用户点踩、拒答、`grounded=false`、judge 与人工校准不一致）→ 人工在工作台复核并补 `gold_answer / key_points / expected_behavior` → 写入独立的 `promoted_questions.jsonl` → 用 `run_eval.py --include-promoted` 和基础 50 题一起回归 → 通过后再改 Prompt/检索/模型配置。基础 50 题文件保持不变，回流题按 `id` 幂等合并，可忽略、可重开，避免误操作丢样本。
+**项目**：`bad_cases.py` 聚合 4 类来源，`/bad-cases` 系列接口 + 前端「问题回流」审核弹窗；`JsonDecisionStore` 原子落盘，`MemoryDecisionStore` 用于测试；`promote` 生成 `bc-*` 评测题并保留 `bad_case_id / conversation_id / turn_index / trace_id / review_note` 元数据。当前是单机 JSON 决策存储，生产需替换 Postgres 并补鉴权/审核人审计。
+**追问：为什么不用线上反馈自动改 Prompt？** 因为单条反馈噪声大、不可复现，也缺少统一评测口径；自动改 Prompt 还会带来版本漂移和回滚困难。反馈只负责发现候选 Bad Case，是否变成评测题必须经过人工确认。
 
 ---
 
@@ -262,6 +268,7 @@
 | 预检 checkpointer 外置 | 用了 MemorySaver，重启后未复核单不能 resume | Redis/Postgres checkpointer |
 | 线上 A/B / 人工校准 judge | 已有种子校准 15 条（一致率 100%/kappa 1.0）与真实抽样模板；无独立大规模人工复核、无 A/B | 人工标注 50–100 条真实线上回答复核 judge，再做 A/B |
 | 并发压测 / 全局限流 | 未压测、无限流队列 | k6/locust 压测 + 网关限流 + 队列 |
+| Bad Case 工作台生产化 | 已做本地闭环与 JSON 持久化；缺登录鉴权、审核人绑定、多实例并发、自动聚类与 SLA | 决策存储换 Postgres + RBAC + 审核审计 + 聚类/优先级 |
 
 ---
 

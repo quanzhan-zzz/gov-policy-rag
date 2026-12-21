@@ -8,11 +8,12 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadF
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from policy_rag.agents.precheck_service import PrecheckError, PrecheckService
 from policy_rag.apply.nodes import precheck_text
 from policy_rag.apply.service import ApplyService
+from policy_rag.bad_cases import BadCaseService
 from policy_rag.config import get_settings
 from policy_rag.conversation import ConversationStore
 from policy_rag.documents import DocumentError
@@ -56,6 +57,7 @@ _pipeline = None
 _precheck_service = None
 _apply_service: ApplyService | None = None
 _assistant_service: AssistantService | None = None
+_bad_case_service: BadCaseService | None = None
 _conversations = ConversationStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
 _feedback = FeedbackStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
 
@@ -204,6 +206,13 @@ def get_assistant_service() -> AssistantService:
             drafts=drafts,
         )
     return _assistant_service
+
+
+def get_bad_case_service() -> BadCaseService:
+    global _bad_case_service
+    if _bad_case_service is None:
+        _bad_case_service = BadCaseService(get_settings(), _feedback, _conversations)
+    return _bad_case_service
 
 
 def _stream_apply(conv_id: str, question: str):
@@ -742,6 +751,22 @@ class FeedbackRequest(BaseModel):
     comment: str = ""
 
 
+class PromoteBadCaseRequest(BaseModel):
+    gold_answer: str
+    key_points: list[str] = Field(default_factory=list)
+    expected_behavior: str = "answer"
+    category: str = ""
+    difficulty: str = "medium"
+    must_not: list[str] = Field(default_factory=list)
+    gold_doc_ids: list[str] = Field(default_factory=list)
+    gold_chunk_ids: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class IgnoreBadCaseRequest(BaseModel):
+    note: str = ""
+
+
 @app.post("/feedback")
 def feedback_api(req: FeedbackRequest) -> dict:
     """给某条回答提交/修改反馈（同一轮再次提交覆盖）。"""
@@ -778,6 +803,49 @@ def feedback_api(req: FeedbackRequest) -> dict:
 def feedback_stats_api() -> dict:
     """反馈聚合：总量 / 好评率 / 踩的原因分布 / 问答与办事分布 / 最近 10 条。"""
     return _feedback.stats()
+
+
+# ---------------- Bad Case 回流工作台（反馈/拒答 → 人工复核 → 评测集） ----------------
+
+
+@app.get("/bad-cases")
+def bad_cases_api(status: str = "", source: str = "", limit: int = 50) -> dict:
+    """聚合点踩、拒答、grounded=false、judge 不一致样本；带决策快照。"""
+    return get_bad_case_service().list_cases(status=status, source=source, limit=limit)
+
+
+@app.post("/bad-cases/{case_id}/promote")
+def bad_case_promote_api(case_id: str, req: PromoteBadCaseRequest) -> dict:
+    """人工补 gold_answer/key_points 后追加 promoted_questions.jsonl。"""
+    try:
+        result = get_bad_case_service().promote(case_id, req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Bad Case 不存在：{case_id}")
+    return result
+
+
+@app.post("/bad-cases/{case_id}/ignore")
+def bad_case_ignore_api(case_id: str, req: IgnoreBadCaseRequest) -> dict:
+    try:
+        result = get_bad_case_service().ignore(case_id, req.note)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Bad Case 不存在：{case_id}")
+    return result
+
+
+@app.post("/bad-cases/{case_id}/reopen")
+def bad_case_reopen_api(case_id: str) -> dict:
+    try:
+        result = get_bad_case_service().reopen(case_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Bad Case 不存在：{case_id}")
+    return result
 
 
 # ---------------- 知识库：列表 / 上传（后台任务 + 进度）/ 详情 / 删除 ----------------

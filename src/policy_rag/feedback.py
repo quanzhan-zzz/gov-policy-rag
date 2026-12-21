@@ -149,6 +149,15 @@ class FeedbackStore:
                 records = [dict(v) for v in self._mem.values()]
         return records
 
+    def list_records(self, limit: int = 200, vote: str = "") -> list[dict]:
+        """最近的反馈记录（供 Bad Case 工作台按需聚合）。"""
+        records = self._all()
+        want = (vote or "").strip().lower()
+        if want:
+            records = [r for r in records if r.get("vote") == want]
+        records.sort(key=lambda r: float(r.get("created_at") or 0), reverse=True)
+        return records[: max(1, min(int(limit or 200), 1000))]
+
     def stats(self) -> dict:
         records = self._all()
         up = sum(1 for r in records if r.get("vote") == "up")
