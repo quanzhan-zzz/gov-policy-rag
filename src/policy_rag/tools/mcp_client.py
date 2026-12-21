@@ -7,6 +7,7 @@
 import asyncio
 import json
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from mcp.client import Client
@@ -31,6 +32,13 @@ def _text(result) -> str:
         if text:
             parts.append(text)
     return "\n".join(parts)
+
+
+@asynccontextmanager
+async def mcp_session():
+    """复用同一个 MCP server 进程（写操作的草稿状态在 server 进程内存里，多次调用需同一会话）。"""
+    async with Client(_server_params(), raise_exceptions=True) as client:
+        yield client
 
 
 async def list_mcp_tools() -> list[dict]:

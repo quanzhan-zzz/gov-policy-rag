@@ -44,8 +44,8 @@
 **项目**：`prompts.py` 把每个节点写成独立 system prompt（意图、改写、回答、校验、裁判、Supervisor、槽位抽取、报告），要求严格 JSON 或带 `[n]` 引用编号；规则优先，prompt 不承担资格判断。
 
 ### Q5. Function Calling / Tool Use 的完整流程？参数错了怎么办？ ☐ 会讲 ☐ 会写
-**答**：把工具定义成 JSON Schema（name/description/parameters）随请求传给模型 → 模型返回 `tool_calls`（name+arguments JSON）→ 运行时校验参数、执行工具、把结果作为 `tool` 消息回填 → 循环直到模型给最终回答。要做：schema 校验、未知工具/非法 JSON 返回结构化错误让模型重试、超时、最大循环次数、并行 tool call、工具级权限与审计。
-**项目**：业务流程（问答/办事/预检）用 LangGraph 显式编排；**另做了 Function Calling 最小实验**：`tools/policy_tools.py` 4 个只读工具 + `specs.py`（Pydantic 自动生成 schema）+ `tool_loop.py`（首轮 `required`、参数校验、结构化错误回填、`max_rounds`、trace）。实测：有 system 约束时 `auto`/`required` 各 5/5；**裸探测 `auto` 会 `tool_calls=[]` 直接编造**知识库没有的材料 → 结论是 `auto` 依赖提示约束与模型遵循度，必须配评测。
+**答**：把工具定义成 JSON Schema（name/description/parameters）随请求传给模型 → 模型返回 `tool_calls`（name+arguments JSON）→ 运行时校验参数、执行工具、把结果作为 `tool` 消息回填 → 循环直到模型给最终回答。要做：schema 校验、未知工具/非法 JSON 返回结构化错误让模型重试、超时、最大循环次数、并行 tool call、工具级权限与审计；写操作还必须有二次确认、幂等键和可审计的批准记录。
+**项目**：业务流程（问答/办事/预检）用 LangGraph 显式编排；**另做了 Function Calling 最小实验**：`tools/policy_tools.py` 5 个只读 + 2 个写工具（`search_policy` 可注入真实 `HybridRetriever`，`DraftStore` 支持 `confirm_token` 两阶段确认、`request_id` 幂等、1h TTL）+ `specs.py`（Pydantic 自动生成 schema）+ `tool_loop.py`（首轮 `required`、参数校验、结构化错误回填、`max_rounds`、trace、写操作 `confirm_write` 门控）。实测：有 system 约束时 `auto`/`required` 各 6/6（27 分块真实检索），写操作同意/拒绝/未确认分别为执行/回填错误/`pending_confirmation` 且不执行；**裸探测 `auto` 会 `tool_calls=[]` 直接编造**知识库没有的材料 → 结论是 `auto` 依赖提示约束与模型遵循度，必须配评测。
 
 ### Q6. 结构化输出（JSON mode）怎么保证稳定？ ☐ 会讲
 **答**：`response_format={"type":"json_object"}` + prompt 给字段约束 + 解析失败重试 + 默认值兜底；更强约束可用 JSON Schema / function calling / 约束解码。
@@ -189,7 +189,7 @@
 
 ### Q38. MCP（Model Context Protocol）是什么？和 Function Calling 什么关系？ ☐ 会讲
 **答**：MCP 是开放协议（JSON-RPC 2.0），让 LLM 应用（host/client）用统一方式接入外部 server 提供的 **tools / resources / prompts**；Function Calling 是模型侧“想调用某个函数并给参数”的机制，MCP 是应用与外部能力之间的“接口/传输标准”，可把 MCP tools 映射成 function schema。
-**项目**：**已接 MCP**（`tools/mcp_server.py` + `mcp_client.py`，mcp 2.x `MCPServer`，stdio）：同一批工具既映射成 OpenAI tools，也通过 MCP `list_tools / call_tool` 暴露；4 个 stdio 往返用例在 pytest 里跑（不依赖 LLM）。可讲清：MCP 不是替代 Function Calling——client 把 MCP tools 映射成 function schema，模型仍用 `tool_calls` 表达意图。
+**项目**：**已接 MCP**（`tools/mcp_server.py` + `mcp_client.py`，mcp 2.x `MCPServer`，stdio）：同一批 7 个工具既映射成 OpenAI tools，也通过 MCP `list_tools / call_tool` 暴露；`mcp_session()` 复用同一 server 子进程，使 `create → confirm → list` 草稿状态在同一会话内保持（跨进程不保持，单测明确这一限制）；stdio 往返与写流程在 pytest 里跑（不依赖 LLM）。可讲清：MCP 不是替代 Function Calling——client 把 MCP tools 映射成 function schema，模型仍用 `tool_calls` 表达意图。
 
 ### Q39. ReAct 和 Plan-and-Execute 的优缺点？何时选哪种？ ☐ 会讲
 **答**：ReAct 边想边做、适应性强，但步骤不可预算、易循环、难评测；Plan-and-Execute 先规划后执行，可预算/可并行/易审计，但计划出错会放大。流程稳定、要合规审计选显式图或 Plan-and-Execute；开放探索型任务才用 ReAct。
@@ -252,7 +252,7 @@
 
 | 没做 | 面试怎么说 | 补齐路径 |
 |---|---|---|
-| 原生 Function Calling / `tool_calls` | **已做最小实验**（`tools/`，auto/required 各 5/5）；主业务流程仍用显式图 | 把 `search_policy` 换成真实 `HybridRetriever`，并加写操作工具（二次确认/幂等） |
+| 原生 Function Calling / `tool_calls` | **已做最小实验**（`tools/`，真实检索 + 写操作二次确认/幂等；auto/required 各 6/6，27 分块）；写状态仍为进程内演示存储 | 持久化写库 + 鉴权/审批人绑定 + 工具超时/审计 + MCP HTTP |
 | MCP / A2A | **MCP 已接**（stdio server/client，同一批工具两种接入）；A2A 仅概念 | MCP 走 HTTP/SSE + 认证；A2A 需多 Agent 协议实验 |
 | 微调 / LoRA / DPO | 本项目走 RAG 应用工程，不做训练；能讲何时 RAG、何时微调 | 需要投算法岗再补 SFT/LoRA 实战 |
 | vLLM / 量化 / GPU 推理 | 客户端 OpenAI 兼容，可切 vLLM/Ollama；未实际部署 | 本地起 vLLM 跑 7B，对比吞吐/首 token |
@@ -282,7 +282,7 @@
 - 为什么不用 Dify？（公司用 Dify 但拿不到核心代码 → 自己用 LangGraph 从零写以理解调度/状态/中断；Dify 适合快速搭工作流，深度与可控性在自研）
 - 为什么不用 Spring AI？（生态与多 Agent/评测实践以 Python 为主；Java 背景用于工程化与后端设计，二者不冲突）
 - 多 Agent 是不是炒作？（给出预检 4 个 Agent 的职责边界与 Supervisor 硬约束；并说清单轮 Q&A 不该上多 Agent）
-- Function Calling 和你的图编排怎么选？（稳定流程用图、开放工具用 tool loop/MCP，共用一份工具实现；auto 编造反例 + 5/5 评测）
+- Function Calling 和你的图编排怎么选？（稳定流程用图、开放工具用 tool loop/MCP，共用一份工具实现；auto 编造反例 + 6/6 评测 + 写操作确认门控）
 - MCP 和 Function Calling 什么关系？（协议 vs 模型调用意图；MCP tools 映射成 function schema）
 - 你怎么知道回答是对的？（引用编号确定性校验 + groundedness LLM 校验 + 严格重答 + 31 题评测 + 拒答/误拒率分开看）
 - 出错了怎么发现？（step/trace、latency、反馈统计、评测回归、人工复核）

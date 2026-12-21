@@ -1,13 +1,16 @@
 """工具实现：政策检索 / 材料清单 / 办理指引 / 事项识别。
 
 设计原则：
-- **纯函数 + 结构化返回值**：便于单测、便于直接映射成 MCP tool / OpenAI function；
+- **结构化返回值 + 明确边界**：读工具纯函数；写工具经 `DraftStore` 做两阶段确认/幂等/TTL，便于单测与替换持久化实现，也便于直接映射成 MCP tool / OpenAI function；
 - **错误也是结构化数据**（返回 `{"error": ...}` 而不是抛异常），让模型能读到并自行纠正参数；
 - **不在这里调 LLM**：工具只做确定性查询，避免 tool 内部再套一层生成导致不可控。
 """
 
 import json
-import re
+import threading
+import time
+import uuid
+from collections.abc import Callable
 from typing import Any, Literal
 
 MatterId = Literal["gongzufang", "getihu"]
@@ -46,6 +49,89 @@ POLICY_DB: dict[str, dict[str, Any]] = {
 }
 
 
+# 可选注入的真实检索器（HybridRetriever）；None 时 search_policy 回退静态 POLICY_DB（单测/离线）
+_RETRIEVER = None
+
+
+def configure_retriever(retriever) -> None:
+    """注入真实 HybridRetriever：之后 search_policy 走「向量 + BM25 + RRF + rerank」检索。"""
+    global _RETRIEVER
+    _RETRIEVER = retriever
+
+
+def get_configured_retriever():
+    return _RETRIEVER
+
+
+class DraftStore:
+    """材料清单草稿（写操作演示）：两阶段确认 + request_id 幂等 + 线程安全内存存储（TTL 1h）。"""
+
+    def __init__(self, ttl_seconds: float = 3600.0, clock: Callable[[], float] | None = None):
+        self.ttl = ttl_seconds
+        self._clock = clock or time.time
+        self._lock = threading.Lock()
+        self._by_token: dict[str, dict] = {}
+        self._by_request: dict[str, str] = {}
+
+    def _purge(self, now: float) -> None:
+        expired = [t for t, d in self._by_token.items() if now - d["created_at"] > self.ttl]
+        for t in expired:
+            d = self._by_token.pop(t)
+            if d.get("request_id") and self._by_request.get(d["request_id"]) == t:
+                self._by_request.pop(d["request_id"], None)
+
+    def create(self, matter: str, applicant_type: str, note: str, request_id: str) -> dict:
+        now = self._clock()
+        with self._lock:
+            self._purge(now)
+            if request_id and request_id in self._by_request:
+                token = self._by_request[request_id]
+                return {"reused": True, "draft": dict(self._by_token[token]), "confirm_token": token}
+            data = POLICY_DB[matter]
+            token = uuid.uuid4().hex[:16]
+            draft = {
+                "draft_id": "draft-" + uuid.uuid4().hex[:8],
+                "request_id": request_id,
+                "matter": matter,
+                "matter_name": data["name"],
+                "materials": list(data["materials"]),
+                "materials_note": data["materials_note"],
+                "applicant_type": (applicant_type or "")[:40],
+                "note": (note or "")[:200],
+                "status": "pending_confirmation",
+                "created_at": now,
+            }
+            self._by_token[token] = draft
+            if request_id:
+                self._by_request[request_id] = token
+            return {"reused": False, "draft": dict(draft), "confirm_token": token}
+
+    def confirm(self, token: str) -> dict | None:
+        with self._lock:
+            self._purge(self._clock())
+            draft = self._by_token.get(token)
+            if draft is None:
+                return None
+            if draft["status"] == "confirmed":
+                return {"status": "already_confirmed", "draft": dict(draft)}
+            draft["status"] = "confirmed"
+            draft["confirmed_at"] = time.time()
+            return {"status": "confirmed", "draft": dict(draft)}
+
+    def list_drafts(self) -> list[dict]:
+        with self._lock:
+            self._purge(self._clock())
+            return [dict(d) for d in self._by_token.values()]
+
+    def reset(self) -> None:
+        with self._lock:
+            self._by_token.clear()
+            self._by_request.clear()
+
+
+_DRAFTS = DraftStore()
+
+
 def _dump(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False)
 
@@ -66,13 +152,46 @@ def normalize_matter(matter: str | None, query: str = "") -> str | None:
 
 
 def search_policy(query: str, matter: str = "") -> str:
-    """检索政务政策知识库，返回事项、材料、条件、时限、办理地点与咨询电话（结构化 JSON 字符串）。
+    """检索政务政策知识库：优先走真实 HybridRetriever（向量+BM25+RRF+rerank），返回原文分块与引用元数据；未注入时回退静态政策库。
 
     Args:
         query: 用户问题或检索关键词，例如「公租房申请需要哪些材料」。
         matter: 可选事项 ID：gongzufang / getihu；留空则从 query 推断。
     """
     mid = normalize_matter(matter, query)
+    retriever = _RETRIEVER
+    if retriever is not None:
+        try:
+            chunks = retriever.retrieve([query], top_k=5, rerank_query=query)
+        except Exception as exc:  # noqa: BLE001
+            return _dump({"error": f"检索失败：{type(exc).__name__}: {exc}", "query": query, "matter": mid or "unknown"})
+        results = []
+        for i, c in enumerate(chunks or [], 1):
+            meta = getattr(c, "meta", None)
+            score = c.rerank_score if getattr(c, "rerank_score", None) is not None else getattr(c, "score", 0.0)
+            results.append(
+                {
+                    "ref": i,
+                    "chunk_id": c.chunk_id,
+                    "doc_id": c.doc_id,
+                    "title": (getattr(meta, "title", "") if meta else "") or "",
+                    "section": getattr(c, "section", "") or "",
+                    "score": round(float(score or 0.0), 4),
+                    "text": (c.text or "")[:600],
+                }
+            )
+        if not results:
+            return _dump(
+                {
+                    "query": query,
+                    "matter": mid or "unknown",
+                    "results": [],
+                    "engine": "hybrid_bm25_vector_rerank",
+                    "note": "知识库未检索到相关分块：不要编造，说明无法回答或建议拨打 12345 咨询",
+                }
+            )
+        return _dump({"query": query, "matter": mid or "unknown", "results": results, "engine": "hybrid_bm25_vector_rerank"})
+    # 静态回退（未注入检索器 / 单测 / 离线）
     if mid is None:
         return _dump(
             {
@@ -81,7 +200,7 @@ def search_policy(query: str, matter: str = "") -> str:
             }
         )
     data = POLICY_DB[mid]
-    return _dump({"matter": mid, "query": query, **data})
+    return _dump({"matter": mid, "query": query, **data, "engine": "static_policy_db"})
 
 
 def list_materials(matter: MatterId) -> str:
@@ -136,12 +255,79 @@ def detect_matter(text: str) -> str:
     return _dump({"matter": mid or "unknown", "text": text[:120]})
 
 
-# 工具注册表：name -> (callable, 是否只读)
+def create_checklist_draft(matter: MatterId, applicant_type: str = "", note: str = "", request_id: str = "") -> str:
+    """（写操作，两阶段）生成办事材料清单草稿：第一次只返回待确认预览 + confirm_token，确认后才保存（当前为进程内演示存储）。
+
+    Args:
+        matter: 事项 ID：gongzufang 或 getihu。
+        applicant_type: 申请人类型/情形，可空。
+        note: 备注（如办理方式），可空。
+        request_id: 幂等键（客户端生成；相同 request_id 重复调用返回同一草稿，不重复创建；留空自动生成）。
+    """
+    mid = normalize_matter(matter)
+    if mid is None:
+        return _dump({"error": f"未知事项：{matter}", "available_matters": ["gongzufang", "getihu"]})
+    rid = (request_id or "").strip() or ("req-" + uuid.uuid4().hex[:10])
+    res = _DRAFTS.create(mid, applicant_type, note, rid)
+    draft = res["draft"]
+    if draft["status"] == "confirmed":
+        return _dump(
+            {
+                "status": "already_confirmed",
+                "request_id": rid,
+                "draft": draft,
+                "reused": True,
+                "note": "幂等命中：该 request_id 已确认过，未重复创建",
+            }
+        )
+    return _dump(
+        {
+            "status": "pending_confirmation",
+            "request_id": rid,
+            "confirm_token": res["confirm_token"],
+            "preview": draft,
+            "reused": res["reused"],
+            "note": "写操作需人工确认：请调用 confirm_checklist_draft(confirm_token) 确认，否则忽略即可（当前不会确认保存）",
+        }
+    )
+
+
+def confirm_checklist_draft(confirm_token: str) -> str:
+    """（写操作）确认材料清单草稿：凭 create_checklist_draft 返回的 confirm_token 保存（当前为进程内演示存储）；重复确认幂等。
+
+    Args:
+        confirm_token: create_checklist_draft 返回的确认 token。
+    """
+    token = (confirm_token or "").strip()
+    if not token:
+        return _dump({"error": "缺少 confirm_token"})
+    res = _DRAFTS.confirm(token)
+    if res is None:
+        return _dump({"error": "confirm_token 不存在或已过期（草稿未保存）"})
+    return _dump(res)
+
+
+def list_checklist_drafts() -> str:
+    """列出当前进程内保存的材料清单草稿（只读，调试/演示用）。"""
+    drafts = _DRAFTS.list_drafts()
+    return _dump(
+        {"drafts": drafts, "total": len(drafts), "confirmed": sum(1 for d in drafts if d["status"] == "confirmed")}
+    )
+
+
+def reset_drafts_for_tests() -> None:
+    _DRAFTS.reset()
+
+
+# 工具注册表：name -> (callable, 是否只读)；False = 写操作（tool loop 会要求人工确认）
 TOOL_REGISTRY = {
     "search_policy": (search_policy, True),
     "list_materials": (list_materials, True),
     "get_service_info": (get_service_info, True),
     "detect_matter": (detect_matter, True),
+    "create_checklist_draft": (create_checklist_draft, False),
+    "confirm_checklist_draft": (confirm_checklist_draft, False),
+    "list_checklist_drafts": (list_checklist_drafts, True),
 }
 
 
