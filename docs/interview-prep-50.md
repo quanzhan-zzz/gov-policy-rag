@@ -13,12 +13,12 @@
 | 项 | 数字 |
 |---|---|
 | 知识库 | **2 篇**常州政策 PDF、**27 个**分块（公租房 15 + 个体工商户 12） |
-| RAG 评测（`data/eval/questions.jsonl`） | **31/31**；Recall@5 **100%**；MRR **0.935**；答案正确 25/25；应拒答 4/4；模糊澄清 2/2；P50 **7.2s** / P95 **10.2s**（单线程基线） |
+| RAG 评测（`data/eval/questions.jsonl`） | **50/50**；Recall@5 **100%**；MRR **0.964**；答案判分 44/44；应拒答 4/4；模糊澄清 2/2；P50 **5.0s** / P95 **17.5s**（单线程；长尾受网关抖动影响） |
 | 预检 Multi-Agent（`run_precheck_eval.py`） | **10/10**，平均 **16.5s**/case |
 | 边聊边办（`run_apply_eval.py`） | **15/15**（公租房 11 + 个体工商户 4），总耗时 10.8s（其中 ~9s 为首次加载本地模型） |
 | 延迟优化（本机 `/chat` 实测） | 首轮 1.93s → **25ms**（公租房）/ **7.6ms**（个体户）；出方案 5.48s → **2.74s**（公租房）/2.52s（个体户）；改口重算（缓存命中）**3.5ms** / 新会话 2.7ms |
 | 防幻觉/拒答 | 依据校验不通过 → 严格模式重答 1 次 → 仍不通过带风险输出；无相关分块 → `refuse` |
-| 测试 | **62 个 pytest**（含 FastAPI TestClient 接口级）；Playwright E2E 实测 0 JS 错误 |
+| 测试 | **100 个 pytest**（含 FastAPI TestClient 接口级、Postgres 持久化、observability、校准）；Playwright E2E 实测 0 JS 错误 |
 | 事件与缓存 | normalize/rewrite 并行 + verify 只送引用分块 + Redis LLM 缓存：P50 9.0→7.2s，P95 12.6→10.2s |
 | 失败回滚故事 | 意图+改写合并为 1 次 LLM 调用：通过率 100%→**93.5%** → 回滚并留回归单测 |
 | 预检收敛故事 | LLM 一致性复核臆造 `unverifiable` → 首轮 **4/10**；收敛为只接受 `inconsistent` 后 **10/10** |
@@ -101,7 +101,7 @@
 
 ### Q18. 引用溯源与 groundedness 校验怎么做？LLM 校验有什么坑？ ☐ 会讲
 **答**：生成强制 `[n]` 引用到上下文片段；校验两件事：引用编号/来源合法 + 每个关键论断被片段直接支撑；失败则严格模式重答一次，再失败带风险提示。坑：裁判偷懒/JSON 空/位置与长度偏差/自我偏好。
-**项目**：无引用/越界引用确定性判负（不花 LLM 调用）；只把引用分块送 verify；judge 非法输出重试 3 次；31 题里验证“依据校验在 v1 评测中不改通过率（100%），是安全网不是准确率来源”。
+**项目**：无引用/越界引用确定性判负（不花 LLM 调用）；只把引用分块送 verify；judge 非法输出重试 3 次；评测里验证“依据校验在 v1 消融中不改通过率（100%），是安全网不是准确率来源”。
 
 ### Q19. 什么时候该拒答？拒答会误伤什么？ ☐ 会讲
 **答**：证据不足、问题超出知识库范围、意图不清需澄清；拒答过松会误拒（本该答的答不了），过严会幻觉。需要分开评估：应拒答正确率 vs 答案类误拒率。
@@ -117,19 +117,19 @@
 
 ### Q21. Recall@K、MRR、NDCG 分别衡量什么？ ☐ 会讲
 **答**：Recall@K：topK 是否命中金标；MRR：首个命中排名的倒数均值（只关心第一个）；NDCG：考虑多级相关性和位置折扣。检索看 Recall/MRR/NDCG，生成看正确率/要点覆盖/拒答率/延迟。
-**项目**：31 题带 `gold_chunk_ids`；报告口径：Recall@5 100%（23 道有金标题）、MRR 0.935；另有答案正确率、应拒答、模糊澄清、总通过率、P50/P95。
+**项目**：50 题带 `gold_chunk_ids`；报告口径：Recall@5 100%（42 道有金标题）、MRR 0.964；另有答案正确率、应拒答、模糊澄清、总通过率、P50/P95。
 
 ### Q22. LLM-as-judge 的偏差有哪些？怎么校准？ ☐ 会讲
 **答**：位置偏差（A/B 顺序）、长度偏差（长答案更受偏爱）、自我偏好（偏爱同族模型）、格式偏差。校准：匿名乱序、给评分 rubric 与要点/禁止项、多次投票、人工标注一致率、定期回归集。
-**项目**：judge 用「参考答案 + key_points + must_not + verdict/score/reason」；空 JSON 重试 3 次；修正过 q010 金标过严；**未做人工一致率校准**（Roadmap 明确列了 150 题 + 人工校准）。
+**项目**：judge 用「参考答案 + key_points + must_not + verdict/score/reason」；空 JSON 重试 3 次；修正过 q010 金标过严；新增 15 条种子人工校准集 + `scripts/run_judge_calibration.py`，当前人工/LLM 一致率 **100%**、Cohen's kappa **1.0**、混淆矩阵与逐类 F1 见 `data/eval/judge_calibration_report.md`；同时支持从真实 `results.jsonl` 抽 20 条导出人工复核 CSV。**真实线上大规模独立人工复核仍未做，不能把种子集 100% 当作泛化保证。**
 
 ### Q23. 消融实验怎么做？项目 6 组消融结论是什么？ ☐ 会讲
 **答**：固定数据/判官，只改一个因素，比较检索指标与端到端通过率/延迟；结论要能指导取舍，而不是只报最高分。
-**项目**（v1 分块下测）：基线 93.5%（MRR 0.862）→ 纯向量 90.3%（0.725，证明 BM25 有效）→ +rerank 93.5%（0.957）→ rerank K=8 100% → 去改写 96.8%（改写不能去掉）→ 去校验 100%（校验是安全网，保留）；分块 v2 + 查询前缀 + K=5 后默认配置 31/31、Recall@5 100%。
+**项目**（v1 分块下测）：基线 93.5%（MRR 0.862）→ 纯向量 90.3%（0.725，证明 BM25 有效）→ +rerank 93.5%（0.957）→ rerank K=8 100% → 去改写 96.8%（改写不能去掉）→ 去校验 100%（校验是安全网，保留）；分块 v2 + 查询前缀 + K=5 后，50 题默认配置 50/50、Recall@5 100%、MRR 0.964。
 
 ### Q24. 离线评测数据集怎么构建、覆盖哪些题型？ ☐ 会讲
 **答**：基于真实文档手写问题，覆盖事实/材料/条件/流程/跨文档/追问/应拒答/应澄清/越界/闲聊；标 gold chunk、要点、禁止内容、标准行为；金标要可复核。
-**项目**：31 题：fact_single 9、materials 3、condition 3、procedure 4、cross_doc 2、followup 2、unanswerable 4、ambiguous 2、out_of_scope 1、chitchat 1；另有预检 10 case、边聊边办 15 场景（脚本化用户逐轮发言）。
+**项目**：50 题：fact_single 24、materials 3、condition 4、procedure 6、cross_doc 3、followup 2、unanswerable 4、ambiguous 2、out_of_scope 1、chitchat 1；新增题全部基于 27 个政策分块原文并带 gold chunk/要点；另有预检 10 case、边聊边办 15 场景、judge 校准 15 条。
 
 ### Q25. 「合并意图+改写为 1 次 LLM 调用」为什么通过率掉到 93.5% 要回滚？ ☐ 会讲
 **答**：少一次 LLM 调用降延迟，但两个任务互相干扰（改写丢限定词、意图分类错），端到端指标下降就是负优化；正确做法是并行而不是合并，且任何优化都要过回归评测。
@@ -225,7 +225,7 @@
 
 ### Q46. 怎么接入 tracing（Langfuse/OTel）和指标告警？ ☐ 会讲
 **答**：每个节点起 span（prompt/模型/耗时/token/成本/错误），trace_id 串起请求；指标看 QPS、P50/P95、错误率、拒答率、反馈率、token 消耗；错误率/延迟设告警。
-**项目**：目前只有接口 `latency_ms`、前端 step 与右侧 inspector、`feedback/stats`；**未接 Langfuse/OTel**（Roadmap）。可讲清要埋哪些点（normalize/rewrite/retrieve/rerank/generate/verify、precheck 各 Agent、apply 各节点）。
+**项目**：已接 `observability.py`：Langfuse v5 SDK（`LANGFUSE_ENABLED=true` + Key 时上报 OTel trace/span/generation/score），无 Key 时写 `data/traces/traces.jsonl` 本地兜底；API、RAG 图节点、LLM 调用、工具助手、预检 Agent、eval item/judge 都有 span；接口返回 `trace_id`，用户反馈回写 `user.feedback` score；敏感 key/confirm_token 自动脱敏。**告警规则、Grafana 看板、采样成本预算仍未做。**
 
 ### Q47. 缓存设计：LLM 缓存 vs 引用缓存，key 怎么设计、何时失效？ ☐ 会讲
 **答**：只缓存确定性高的中间结果；key 要包含 prompt/模型/输入摘要与版本号；写清失效策略（TTL、业务变更事件、版本升级）。
@@ -233,7 +233,7 @@
 
 ### Q48. 如何写 Agent 的测试？单测/接口级/E2E/评测分别测什么？ ☐ 会讲
 **答**：单测测确定性逻辑（分块、规则、状态路由、缓存）；接口级测协议与错误码（TestClient）；E2E 测浏览器交互（Playwright）；评测脚本测真实 LLM 的端到端质量与回归（与 pytest 分离，避免外部抖动）。
-**项目**：**62 个 pytest**（chunker/retrieval/graph+cache/conversation/redis/precheck graph/apply flow/两事项/反馈/猜你想问/重答/接口级）；`run_eval.py`（31 题）、`run_precheck_eval.py`（10）、`run_apply_eval.py`（15）；Playwright 验证过引用定位/重答/停止/拒答出口等（0 JS 错误）。
+**项目**：**100 个 pytest**（chunker/retrieval/graph+cache/conversation/redis/precheck graph/apply flow/两事项/反馈/猜你想问/重答/接口级/工具助手/Postgres/可观测性/校准）；`run_eval.py`（50 题）、`run_precheck_eval.py`（10）、`run_apply_eval.py`（15）、`run_judge_calibration.py`（15）；Playwright 验证过引用定位/重答/停止/拒答出口/工具助手审批等（0 JS 错误）。
 
 ### Q49. 流量涨 100 倍，哪些会先出事？演进路径？ ☐ 会讲
 **答**：先出事的是单点与同步依赖：单进程 API、CPU 上的 embedding/reranker（每个 worker ~1.1GB+）、第三方 LLM 限流、SSE 长连接占资源、Redis/DB 单实例、同步预检占线程。演进：多 worker/容器 + 队列削峰 + GPU/批量推理（vLLM）+ 缓存分层 + 索引调参/分库 + 限流降级 + 异步化预检。
@@ -260,7 +260,7 @@
 | PII 脱敏 / 审计 / 权限 | 演示原型：限额已有，脱敏与审计缺失 | 脱敏中间件 + 审计日志 + 私有化模型 |
 | OCR（扫描件/照片） | 解析文本 <10 字标不可读 | RapidOCR/PaddleOCR 本地接入 |
 | 预检 checkpointer 外置 | 用了 MemorySaver，重启后未复核单不能 resume | Redis/Postgres checkpointer |
-| 线上 A/B / 人工校准 judge | 有反馈闭环（👍/👎+原因+统计），无 A/B 与人工一致率 | 人工标注 50–100 条校准 judge，再做 A/B |
+| 线上 A/B / 人工校准 judge | 已有种子校准 15 条（一致率 100%/kappa 1.0）与真实抽样模板；无独立大规模人工复核、无 A/B | 人工标注 50–100 条真实线上回答复核 judge，再做 A/B |
 | 并发压测 / 全局限流 | 未压测、无限流队列 | k6/locust 压测 + 网关限流 + 队列 |
 
 ---
@@ -284,6 +284,6 @@
 - 多 Agent 是不是炒作？（给出预检 4 个 Agent 的职责边界与 Supervisor 硬约束；并说清单轮 Q&A 不该上多 Agent）
 - Function Calling 和你的图编排怎么选？（稳定流程用图、开放工具用 tool loop/MCP，共用一份工具实现；auto 编造反例 + 6/6 评测 + 写操作确认门控 + Postgres 审批/草稿闭环）
 - MCP 和 Function Calling 什么关系？（协议 vs 模型调用意图；MCP tools 映射成 function schema）
-- 你怎么知道回答是对的？（引用编号确定性校验 + groundedness LLM 校验 + 严格重答 + 31 题评测 + 拒答/误拒率分开看）
+- 你怎么知道回答是对的？（引用编号确定性校验 + groundedness LLM 校验 + 严格重答 + 50 题评测 + judge 人工校准 + 拒答/误拒率分开看）
 - 出错了怎么发现？（step/trace、latency、反馈统计、评测回归、人工复核）
 - 如果明天上线，先做什么？（P0：鉴权/审计、PII 脱敏或本地模型、超时限流、checkpointer 外置、OCR、可观测；等保/信创另说）

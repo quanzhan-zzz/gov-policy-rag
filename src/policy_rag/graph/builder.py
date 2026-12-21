@@ -4,6 +4,7 @@ from policy_rag.config import Settings
 from policy_rag.graph.nodes import Nodes
 from policy_rag.graph.state import RAGState
 from policy_rag.llm.client import LLMClient
+from policy_rag.observability import wrap_graph_node
 from policy_rag.retrieval.bm25 import BM25Index
 from policy_rag.retrieval.reranker import Reranker
 from policy_rag.retrieval.vector_store import VectorStore
@@ -42,17 +43,17 @@ def build_graph(
     g = StateGraph(RAGState)
 
     g.add_node("gate", lambda state: {})
-    g.add_node("normalize", nodes.normalize)
-    g.add_node("direct", nodes.direct_answer)
-    g.add_node("rewrite", nodes.rewrite)
-    g.add_node("retrieve", nodes.retrieve)
-    g.add_node("grade", nodes.grade)
-    g.add_node("expand", nodes.expand)
-    g.add_node("generate", nodes.generate)
-    g.add_node("verify", nodes.verify)
-    g.add_node("regenerate", nodes.regenerate)
-    g.add_node("finalize", nodes.finalize)
-    g.add_node("refuse", nodes.refuse)
+    g.add_node("normalize", wrap_graph_node("rag.normalize", nodes.normalize))
+    g.add_node("direct", wrap_graph_node("rag.direct", nodes.direct_answer))
+    g.add_node("rewrite", wrap_graph_node("rag.rewrite", nodes.rewrite))
+    g.add_node("retrieve", wrap_graph_node("rag.retrieve", nodes.retrieve))
+    g.add_node("grade", wrap_graph_node("rag.grade", nodes.grade))
+    g.add_node("expand", wrap_graph_node("rag.expand", nodes.expand))
+    g.add_node("generate", wrap_graph_node("rag.generate", nodes.generate))
+    g.add_node("verify", wrap_graph_node("rag.verify", nodes.verify))
+    g.add_node("regenerate", wrap_graph_node("rag.regenerate", nodes.regenerate))
+    g.add_node("finalize", wrap_graph_node("rag.finalize", nodes.finalize))
+    g.add_node("refuse", wrap_graph_node("rag.refuse", nodes.refuse))
 
     # normalize（意图/过滤条件）与 rewrite（查询改写）互不依赖 → 并行发起两次 LLM 调用，
     # 在 gate 汇合后按意图路由；相较串行可省掉一整次 LLM 往返延迟。

@@ -60,6 +60,7 @@ GET /assistant/approvals  # 审批审计：问题/参数/预览/决策备注/结
 关键边界：
 
 - 客户端只能提交 `confirmation_id + approve + note`，**不能提交工具名或参数**；执行使用服务端保存的审批单，防止伪造写操作。
+- `POST /assistant/run|confirm` 自动挂入 `observability.py` 的 trace，记录工具轨迹、审批状态和耗时；无 Langfuse Key 时写入本地 `data/traces/traces.jsonl`。
 - `tool_approvals.request_id` 与 `tool_drafts.request_id` 都有唯一约束；重复提交/重复确认幂等。
 - `pending → executing/approved/rejected/failed/expired` 用条件 UPDATE 迁移，并发重复确认只执行一次。
 - 审批结果/轨迹不保存临时 `confirm_token`，只保留确认后的业务草稿和脱敏轨迹。

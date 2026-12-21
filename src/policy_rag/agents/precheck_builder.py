@@ -3,6 +3,7 @@ from langgraph.graph import END, START, StateGraph
 
 from policy_rag.agents.precheck_nodes import PrecheckNodes
 from policy_rag.agents.precheck_state import PrecheckState
+from policy_rag.observability import wrap_graph_node
 
 # 由 supervisor 条件路由到的节点（最后两个是收尾 / 人工复核）
 AGENT_NODES = (
@@ -23,10 +24,10 @@ def route_after_supervisor(state: PrecheckState) -> str:
 def build_precheck_graph(nodes: PrecheckNodes, checkpointer=None):
     """Supervisor 循环图：START → supervisor →（条件边）子 Agent / human_review / finalize → 回到 supervisor → END。"""
     g = StateGraph(PrecheckState)
-    g.add_node("supervisor", nodes.supervisor)
+    g.add_node("supervisor", wrap_graph_node("precheck.supervisor", nodes.supervisor))
     g.add_node("end", lambda state: {})
     for name in AGENT_NODES:
-        g.add_node(name, getattr(nodes, name))
+        g.add_node(name, wrap_graph_node(f"precheck.{name}", getattr(nodes, name)))
 
     g.add_edge(START, "supervisor")
     mapping = {name: name for name in AGENT_NODES}

@@ -1,6 +1,6 @@
 # 政务政策智能问答 RAG
 
-> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强；另有 **Function Calling / MCP 实验 + 首页「AI 工具助手」**（真实 `HybridRetriever` + 写操作人工审批/幂等 + Postgres 草稿/审计闭环）。
+> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强；另有 **Function Calling / MCP 实验 + 首页「AI 工具助手」**（真实 `HybridRetriever` + 写操作人工审批/幂等 + Postgres 草稿/审计闭环）；可观测性支持 **Langfuse/OTel（可选）+ 本地 JSONL trace**，评测集 50 题 + LLM judge 人工校准流程。
 
 ## 架构
 
@@ -44,6 +44,8 @@ src/policy_rag/
 │   ├── precheck_builder.py  # Supervisor 循环图 + MemorySaver checkpointer
 │   └── precheck_service.py  # 材料解析 → 跑图 → Redis 存 case → Command(resume) 复核
 ├── pipeline.py          # 依赖装配（BM25 内存索引 + DocumentService）
+├── observability.py     # Langfuse v5 适配 / 本地 JSONL trace / span / score / 脱敏
+├── evaluation.py        # 通用 LLM-as-judge / Cohen's kappa / 混淆矩阵
 ├── documents.py         # 文档管理：后台上传入库（进度回调）+ 删除 + 重建 BM25
 ├── conversation.py      # ConversationStore：多轮会话历史（Redis LIST，TTL 7 天；不可用退内存）
 ├── feedback.py          # FeedbackStore：答案反馈（👍/👎 + 原因，HASH，TTL 7 天；统计）
@@ -60,17 +62,22 @@ scripts/
 ├── run_ablation.py      # 6 组消融实验 → data/eval/ablation/summary.md
 ├── run_precheck_eval.py # 预检 Multi-Agent 10 case 评测 → data/eval/precheck_report.md
 ├── run_apply_eval.py    # 边聊边办 15 场景评测（两事项）→ data/eval/apply_report.md
-└── run_tool_eval.py     # Function Calling 6 用例 × (auto/required) + 真实 HybridRetriever → data/eval/tool_call_report.md
-tests/                   # pytest 92 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/猜你想问/重答/工具与 MCP/工具助手 API/Postgres）
+├── run_tool_eval.py     # Function Calling 6 用例 × (auto/required) + 真实 HybridRetriever → data/eval/tool_call_report.md
+└── run_judge_calibration.py # LLM judge 人工校准：一致率/kappa/混淆矩阵 + 人工复核 CSV
+tests/                   # pytest 100 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/猜你想问/重答/工具与 MCP/工具助手 API/Postgres/observability/校准）
 data/
 ├── raw/                 # 放公开政策文件（pdf/docx/html/txt）
 ├── processed/           # chunks.jsonl / bm25.pkl（自动生成）
 └── eval/
-    ├── questions.jsonl  # 31 题评测集（金标分块 + 要点 + history）
+    ├── questions.jsonl  # 50 题评测集（金标分块 + 要点 + history）
     ├── report.md        # 最终配置评测报告
     ├── precheck_report.md # 材料预检 Multi-Agent 评测（10/10）
     ├── apply_report.md    # 边聊边办评测（15/15，含个体工商户信息确认）
     ├── tool_call_report.md # Function Calling 实验（auto / required 各 6/6，真实检索）
+    ├── judge_calibration_cases.jsonl # 15 条种子人工标注样本
+    ├── judge_calibration_report.md # 种子校准报告（一致率/kappa/混淆矩阵）
+    ├── judge_calibration_results.jsonl # 校准逐条结果
+    ├── manual_review_template.csv # 真实评测抽样的待人工复核表
     └── ablation/        # 6 组消融：summary.md + 每组 md/jsonl
 ```
 
@@ -264,7 +271,7 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 - `tool_choice="required"` 适合「必须查库」的业务（首轮强制取证、后续 auto 收尾），不适合闲聊/越界（会强行调用）。
 - 工具错误（未知工具 / 非法 JSON / 参数不匹配）以 `{"error": ...}` 回填给模型，让它自我纠正而不是打断 loop。
 - **写操作安全**：`create_checklist_draft` 先返回待确认预览 + `confirm_token`，`confirm_checklist_draft` 确认后幂等更新；tool loop 对写工具强制 `confirm_write`，未确认返回 `pending_confirmation` 且不执行，拒绝回填「用户拒绝写操作」。
-- **取舍**：稳定业务流程用显式 LangGraph（可控/可测/可中断，31/31）；开放工具用 tool loop / MCP，两者**共用同一批工具实现**。
+- **取舍**：稳定业务流程用显式 LangGraph（可控/可测/可中断，50/50）；开放工具用 tool loop / MCP，两者**共用同一批工具实现**。
 
 详细说明与面试口径见 [docs/function-calling-mcp.md](docs/function-calling-mcp.md)。
 
@@ -306,7 +313,7 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 ```mermaid
 flowchart TD
     U[用户输入] --> RT{route<br/>问答 or 办事?}
-    RT -->|政策问题 / 办中问政策| QA[现有 RAG 图<br/>31 题回归不变]
+    RT -->|政策问题 / 办中问政策| QA[现有 RAG 图<br/>50 题回归不变]
     RT -->|第一人称办理已接入事项 / 已有进行中任务| EX[extract<br/>matters.py 事项配置 + 规则/LLM 槽位抽取]
     EX -->|缺必填槽位| ASK[ask<br/>一次列出全部缺失项]
     EX -->|槽位齐全 / 槽位有变更| PL[plan<br/>规则生成材料·路径·时限·办理指引 + HybridRetriever 引用]
@@ -460,25 +467,25 @@ flowchart TD
 | `ENABLE_VERIFY` | 依据校验 + 严格模式重答 | 跳过校验（grounded 直接置 True） |
 | `RERANK_PROVIDER` | `local` / `api` / `none` | `none` = 不重排、阈值失效 |
 
-一键跑消融：`python scripts/run_ablation.py --concurrency 3`（6 组 × 31 题，约 12 分钟）→ `data/eval/ablation/summary.md`。
+一键跑消融：`python scripts/run_ablation.py --concurrency 3`（现有 summary 为历史 6 组 × 31 题记录；脚本默认读取当前 `questions.jsonl`）→ `data/eval/ablation/summary.md`。
 
 ## 评测
 
-评测集 `data/eval/questions.jsonl`：**31 题**，基于知识库内 2 篇真实公开办事指南手写、每题带金标分块（`gold_chunk_ids`）与要点：
+评测集 `data/eval/questions.jsonl`：**50 题**，基于知识库内 2 篇真实公开办事指南手写、每题带金标分块（`gold_chunk_ids`）与要点（新增 19 题来自 27 个政策分块原文，含跨文档对比）：
 
 | 题型 | 题数 | 题型 | 题数 |
 |---|---|---|---|
-| fact_single 事实/数字 | 9 | followup 多轮追问（带 history） | 2 |
+| fact_single 事实/数字 | 24 | followup 多轮追问（带 history） | 2 |
 | materials 办理材料 | 3 | unanswerable 应拒答 | 4 |
-| condition 申请条件 | 3 | ambiguous 模糊需澄清 | 2 |
-| procedure 办理流程 | 4 | out_of_scope 越界 | 1 |
-| cross_doc 跨文档 | 2 | chitchat 闲聊 | 1 |
+| condition 申请条件 | 4 | ambiguous 模糊需澄清 | 2 |
+| procedure 办理流程 | 6 | out_of_scope 越界 | 1 |
+| cross_doc 跨文档 | 3 | chitchat 闲聊 | 1 |
 
 ```bash
 .venv/bin/python scripts/run_eval.py --questions data/eval/questions.jsonl --out data/eval/report.md
 ```
 
-- 输出：`data/eval/report.md`（总览 + 分类别 + 未通过样例）与 `results.jsonl`（逐题明细）；`--concurrency 3` 可把 31 题从 ~5 分钟压到 ~2 分钟
+- 输出：`data/eval/report.md`（总览 + 分类别 + 未通过样例）与 `results.jsonl`（逐题明细，含 `trace_id`）；本机顺序跑 50 题约 8 分钟；外部网关抖动时脚本单题重试 3 次
 - 判定口径：答案类/直接回复用 LLM-as-judge（correct / partial / wrong，非法输出自动重试最多 3 次）；应拒答识别 `refused` 标记或正文中出现「无法回答 / 未找到 / 未列明」等拒答表述；模糊题看是否走 `ambiguous` 澄清分支
 - 检索指标 **Recall@K / MRR**：K = 送入生成的上下文条数（= `RERANK_TOP_K`，默认 5）
 
@@ -486,14 +493,14 @@ flowchart TD
 
 | 指标 | 值 | 说明 |
 |---|---|---|
-| 检索 Recall@K（K=5） | **100%** | 23 道有金标分块的题（23 个金标块全部进 top5） |
-| 检索 MRR | **0.935** | 首个命中分块的平均倒数排名 |
-| 答案正确率（correct） | **100%** | 25/25，LLM-as-judge |
+| 检索 Recall@K（K=5） | **100%** | 42 道有金标分块的题（42 个金标块全部进 top5） |
+| 检索 MRR | **0.964** | 首个命中分块的平均倒数排名 |
+| 答案正确率（correct） | **100%** | 44/44，LLM-as-judge |
 | 应拒答正确率 | **100%** | 4/4 |
-| 答案类误拒率 | 0% | 0/23 |
+| 答案类误拒率 | 0% | 0/42 |
 | 模糊题澄清正确率 | 100% | 2/2 |
-| 总通过率 | **100%** | 31/31 |
-| 单题延迟 P50 / P95 | **7.2s / 10.2s** | 单线程端到端（较上轮 9.0s / 12.6s 下降约 20% / 19%） |
+| 总通过率 | **100%** | 50/50 |
+| 单题延迟 P50 / P95 | **5.0s / 17.5s** | 单线程端到端（P95 长尾来自网关抖动；原始逐题明细见 `data/eval/results.jsonl`） |
 
 ### 评测驱动的优化迭代
 
@@ -505,7 +512,7 @@ flowchart TD
 | **B：+ 查询指令前缀，K 8→5** | `embed_query` 加 bge 前缀 | 27 | 100%（K=5） | 0.935 | 100% | 100%（31/31） | 9.4s / 25.3s* |
 | C：合并意图+改写（**已回滚**） | 4→3 次 LLM 调用 | 27 | 93.5%（K=5） | 0.935 | 92.0% | 93.5%（29/31） | 8.4s / 26.1s* |
 | B+（= B + 启动预热） | 回滚 C；lifespan 后台预热 | 27 | 100%（K=5） | 0.935 | 100% | 100%（31/31） | 9.0s / 12.6s |
-| **D：并行 + verify 精简 + Redis 缓存（最终）** | normalize/rewrite 并行；verify 只送引用分块；LLM JSON 缓存 | 27 | **100%（K=5）** | 0.935 | 100% | **100%（31/31）** | **7.2s / 10.2s** |
+| **D：并行 + verify 精简 + Redis 缓存（v2 31 题基线）** | normalize/rewrite 并行；verify 只送引用分块；LLM JSON 缓存 | 27 | **100%（K=5）** | 0.935 | 100% | **100%（31/31）** | **7.2s / 10.2s** |
 
 <sub>* 并发 3 下测得（绝对值偏高），仅作相对比较；其余为单线程数字。</sub>
 
@@ -538,9 +545,34 @@ flowchart TD
 - **BM25 混合有效**：纯向量 90.3% → 93.5%，MRR 0.725 → 0.862
 - **rerank 提升排序质量**：MRR 0.862 → 0.957
 - **查询改写不能去掉**：去掉后 96.8%（-3.2pp），多轮追问尤其依赖它
-- **依据校验在这 31 题上去掉指标不变**：它是引用/依据安全网（引用检查 + 严格模式重答），不是准确率来源，保留
+- **依据校验在历史消融中去掉指标不变**：它是引用/依据安全网（引用检查 + 严格模式重答），不是准确率来源，保留
 
-> 说明：31 题 / 2 篇文档属于小样本基线，指标置信区间较宽；LLM-as-judge 尚未做人工一致率校准。Roadmap 保留「扩充到 150 题 + 人工校准」；消融表的 6 组为 v1 分块结果（后续如重跑可刷新为 v2）。
+> 说明：50 题 / 2 篇文档仍属于小样本，指标置信区间较宽；LLM-as-judge 已跑通 15 条种子人工校准（当前一致率 100%、kappa 1.0），并有 20 条真实结果人工复核模板。Roadmap 保留「继续扩充到 150 题 + 真实抽样人工复核」；消融表的 6 组为 v1 分块历史结果（后续如重跑可刷新为 v2）。
+
+## Langfuse Tracing 与 LLM Judge 人工校准
+
+可观测性接入 `src/policy_rag/observability.py`：配置 Langfuse v5 SDK（`LANGFUSE_ENABLED=true` + Key）时上报 OTel trace/span/generation/score；无 Key 时自动写本地 `data/traces/traces.jsonl`，所以离线/CI 也能验证链路。
+
+- **trace 链路**：`api.chat / api.chat.stream / api.assistant.* / api.precheck.*` → `rag.normalize/rewrite/retrieve/grade/generate/verify` → `llm.*` generation，以及 precheck Supervisor/子 Agent；`tool_loop` 的写审批、草稿结果保留在 API payload/Postgres。
+- **score**：eval 每题写 `eval.recall_at_k / eval.mrr / eval.passed / eval.latency_ms / judge.score / judge.verdict`；用户 👍/👎 回写 `user.feedback`；校准样本写 `judge.agreement`。
+- **脱敏**：`api_key / secret_key / authorization / password / confirm_token / token` 等 key 自动替换为 `[REDACTED]`，长文本截断，trace 不落密钥。
+- **LLM judge 校准**：`scripts/run_judge_calibration.py` 跑 15 条种子校准集 → 一致率、Cohen's kappa、混淆矩阵、逐类 F1，并支持从真实 `results.jsonl` 抽 20 条导出 `manual_review_template.csv` 供人工复核。
+
+```bash
+# 50 题评测（可选 --session-id 用 Langfuse 过滤）
+.venv/bin/python scripts/run_eval.py --session-id eval-local
+
+# 种子 judge 校准
+.venv/bin/python scripts/run_judge_calibration.py \
+  --out data/eval/judge_calibration_report.md
+
+# 从真实评测结果生成人工复核表
+.venv/bin/python scripts/run_judge_calibration.py --prepare-review \
+  --results data/eval/results.jsonl --sample 20 \
+  --review-out data/eval/manual_review_template.csv
+```
+
+详细字段、span 结构和生产边界见 [docs/observability.md](docs/observability.md)。
 
 ## 设计取舍
 
@@ -553,7 +585,7 @@ flowchart TD
 - **会话/任务状态进 Redis**：`ConversationStore`（LIST）与 `JobStore`（HASH）默认写 Redis，重启不丢、多 worker 共享；Redis 挂掉时自动退回内存兜底。任务执行仍在进程内（`BackgroundTasks`），彻底解耦需换任务队列。
 - **多 Agent 不等于放羊**：Supervisor 的候选集/步数上限/非法回退都是代码约束，LLM 只在候选中做规划；高风险结论用规则兜底，LLM 负责抽取与润色。
 - **人工复核用 interrupt 而不是轮询标记**：图在 `human_review` 节点原地挂起，复核接口用 `Command(resume=...)` 把人工决定送回图，状态机只有一条执行路径。
-- **边聊边办是外壳升级，不是推倒问答**：路由把办事意图分流到办事图，问题式表达仍走 RAG（31 题评测不受影响）；预检作为办事流程里的一个工具复用，而不是另起一套。
+- **边聊边办是外壳升级，不是推倒问答**：路由把办事意图分流到办事图，问题式表达仍走 RAG（50 题评测不受影响）；预检作为办事流程里的一个工具复用，而不是另起一套。
 - **槽位/方案/预检状态进 Redis 而不是靠会话临时变量**：`policyrag:apply:{conversation_id}` 保存 `slots / plan / status / precheck_case_id`，每轮喂回 LangGraph，服务重启仍能续办、刷新可恢复预检结果。
 - **热点计算走缓存、规则能定的不调 LLM**：方案引用分块与用户无关 → 进程内 TTL 缓存 + 文档变更回调失效；槽位抽取规则优先，纯发起指令/常见回答/社交句不调 LLM（首轮 1.93s → 25ms / 7.6ms）。
 - **事项配置化而不是 if/else 堆分支**：`matters.py` 里每个事项 = 槽位 + 规则抽取 + 方案生成 + 引用关键词 + 办理指引解析；`ApplyNodes`/`ApplyService` 保持通用，新增事项不改图与服务（已用第二事项「个体工商户信息确认」验证）。
@@ -572,13 +604,15 @@ flowchart TD
 - [x] 会话 / 上传任务持久化（Redis + 本地 Docker 部署，Redis 不可用自动内存兜底）
 - [ ] 上传任务执行器外置（RQ/Celery + 独立 worker 容器）
 - [x] 首版评测集（31 题）+ 基线报告 `data/eval/report.md`
+- [x] 评测集扩充到 50 题（新增 19 题基于 27 个政策分块原文）+ 50/50 回归（MRR 0.964）
+- [x] LLM-as-judge 种子人工校准 15 条（一致率 100%、Cohen's kappa 1.0）+ 20 条真实结果人工复核模板
 - [x] 本地 rerank（bge-reranker-base）+ 消融开关（纯向量 / +BM25 / +rerank / -改写 / -校验）
-- [x] 消融实验 6 组 + 最终默认配置 31/31（`data/eval/ablation/summary.md`）
+- [x] 历史 6 组消融（v1 31 题）+ 当前默认配置 50/50（`data/eval/ablation/summary.md`、`data/eval/report.md`）
 - [x] 分块 v2（章节/表格感知 + 小节合并，14→27 块）+ 金标重映射
 - [x] bge 查询指令前缀 + RERANK_TOP_K 8→5（Recall@5 100%）
 - [x] 启动后台预热（embedding + rerank + jieba）
 - [x] 意图+改写合并为 1 次 LLM 调用（评测 100%→93.5%）→ 回滚并留回归单测
-- [x] normalize/rewrite 并行 + verify 只送引用分块 + Redis LLM 缓存（P50 9.0→7.2s，P95 12.6→10.2s）
+- [x] normalize/rewrite 并行 + verify 只送引用分块 + Redis LLM 缓存（历史基线 P50 9.0→7.2s；50 题新长尾见 report）
 - [x] 对话历史侧栏（/conversations 列表/详情/删除，Redis 持久化，刷新自动恢复上次会话）
 - [x] 办事材料预检 Multi-Agent 子模块（Supervisor + 4 子 Agent + interrupt 人工复核 + 前端弹窗）
 - [x] 预检评测 10 case（`data/eval/precheck_report.md`，10/10）
@@ -604,11 +638,12 @@ flowchart TD
 - [ ] 家庭成员数 / 住房面积等细字段
 - [ ] 预检 checkpoint 外置（Redis/Postgres checkpointer，支持服务重启后续审）
 - [ ] 预检 OCR（扫描件）+ 扩充真实材料评测集
-- [ ] Langfuse tracing 接入
-- [ ] 评测集扩充到 150 题 + 人工校准 LLM judge 一致率
+- [x] Langfuse v5 tracing（可选 SDK / OTel）+ 本地 JSONL trace + graph/LLM/eval/feedback scores
+- [ ] 继续扩充到 150 题 + 对真实抽样 20 条做独立人工复核（种子校准已跑通）
 
 ## 求职与面试准备
 
 - [docs/function-calling-mcp.md](docs/function-calling-mcp.md)：Function Calling / MCP 最小实验（同一批工具两种接入、auto vs required 实测、面试口径）。
+- [docs/observability.md](docs/observability.md)：Langfuse Tracing 与本地 JSONL、span/score/脱敏、eval trace 与 judge 人工校准流程。
 - [docs/interview-prep-50.md](docs/interview-prep-50.md)：**AI / Agent 应用开发 50 题自测**——每题含参考答案、项目关联点、自评勾选（会讲 / 会写）；另附必背项目数字、诚实边界（Function Calling/MCP、微调、vLLM、PII 脱敏、OCR、checkpointer 外置等未做项）与 3 天冲刺安排。
-- 面试主打三件事：**评测驱动**（RAG 31/31、Recall@5 100%、MRR 0.935、6 组消融；预检 10/10；边聊边办 15/15）、**规则优先 + LLM 兜底**（预检从 4/10 收敛到 10/10、意图改写合并回滚 100%→93.5%）、**延迟优化**（首轮 1.93s→25ms/7.6ms；引用缓存命中 3.5ms/2.7ms）。
+- 面试主打三件事：**评测驱动**（RAG 50/50、Recall@5 100%、MRR 0.964、历史 6 组消融；预检 10/10；边聊边办 15/15；judge 种子校准 kappa 1.0）、**规则优先 + LLM 兜底**（预检从 4/10 收敛到 10/10、意图改写合并回滚 100%→93.5%）、**延迟优化**（历史 P50 9.0→7.2s；边聊首轮 1.93s→25ms/7.6ms；引用缓存命中 3.5ms/2.7ms）。

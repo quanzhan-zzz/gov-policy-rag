@@ -18,6 +18,7 @@ from policy_rag.conversation import ConversationStore
 from policy_rag.documents import DocumentError
 from policy_rag.feedback import ALLOWED_REASONS, ALLOWED_VOTES, FeedbackStore
 from policy_rag.ingest.indexer import get_document, list_documents
+from policy_rag.observability import get_tracer
 from policy_rag.pipeline import build_pipeline
 from policy_rag.retrieval.retriever import HybridRetriever
 from policy_rag.suggestions import suggest_followups
@@ -43,10 +44,13 @@ def _warmup() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     threading.Thread(target=_warmup, daemon=True, name="warmup").start()
-    yield
+    try:
+        yield
+    finally:
+        get_tracer().flush()
 
 
-app = FastAPI(title="政务政策问答 RAG · 边聊边办", version="0.8.0", lifespan=lifespan)
+app = FastAPI(title="政务政策问答 RAG · 边聊边办", version="0.9.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 _pipeline = None
 _precheck_service = None
@@ -205,16 +209,39 @@ def get_assistant_service() -> AssistantService:
 def _stream_apply(conv_id: str, question: str):
     """边聊边办 SSE：step → token → done（done 里带 mode=apply 与结构化卡片 apply）。"""
     def gen():
-        try:
-            for evt in get_apply_service().stream(conv_id, question):
-                if evt.get("type") == "done":
-                    evt["conversation_id"] = conv_id
-                    _conversations.append(conv_id, question, evt.get("answer", ""), evt)
-                yield _sse(evt)
-        except Exception as exc:  # noqa: BLE001
-            yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        with get_tracer().trace(
+            "api.apply.stream",
+            input={"question": question},
+            session_id=conv_id,
+            tags=["api", "apply", "stream"],
+        ) as trace:
+            try:
+                for evt in _traced_iter(get_apply_service().stream(conv_id, question), trace):
+                    if evt.get("type") == "done":
+                        evt["conversation_id"] = conv_id
+                        evt["trace_id"] = trace.trace_id
+                        _conversations.append(conv_id, question, evt.get("answer", ""), evt)
+                        trace.update_metadata(
+                            {"mode": "apply", "matter": (evt.get("apply") or {}).get("matter_id", "")}
+                        )
+                        trace.set_output({"answer": evt.get("answer", ""), "mode": "apply"})
+                    yield _sse(evt)
+            except Exception as exc:  # noqa: BLE001
+                trace.update_metadata({"error": f"{type(exc).__name__}: {exc}"})
+                yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
 
     return gen()
+
+
+def _traced_iter(iterator, trace):
+    """让同步生成器每次 next() 都在当前调用上下文激活 trace。"""
+    while True:
+        with get_tracer().use_trace(trace):
+            try:
+                item = next(iterator)
+            except StopIteration:
+                return
+        yield item
 
 
 def _initial_state(question: str, conversation_id: str | None, stream_tokens: bool) -> dict:
@@ -244,17 +271,40 @@ def chat(req: ChatRequest) -> dict:
     """一次性返回（非流式）。带 conversation_id 时会带上最近几轮历史，实现追问。"""
     t0 = time.perf_counter()
     conv_id = req.conversation_id or _conversations.new_id()
-    # 边聊边办：第一人称发起公租房申请（或已有进行中的办事任务）→ 走办事图；其余仍走 RAG 问答
-    if get_apply_service().route(conv_id, req.question) == "apply":
-        payload = get_apply_service().run(conv_id, req.question)
+    with get_tracer().trace(
+        "api.chat",
+        input={"question": req.question},
+        session_id=conv_id,
+        tags=["api", "chat"],
+    ) as trace:
+        # 边聊边办：第一人称发起公租房申请（或已有进行中的办事任务）→ 走办事图；其余仍走 RAG 问答
+        if get_apply_service().route(conv_id, req.question) == "apply":
+            payload = get_apply_service().run(conv_id, req.question)
+            payload["conversation_id"] = conv_id
+            payload["trace_id"] = trace.trace_id
+            _conversations.append(conv_id, req.question, payload.get("answer", ""), payload)
+            trace.update_metadata(
+                {"mode": "apply", "matter": (payload.get("apply") or {}).get("matter_id", "")}
+            )
+            trace.set_output({"answer": payload.get("answer", ""), "mode": "apply"})
+            return payload
+        state = get_pipeline().graph.invoke(_initial_state(req.question, conv_id, False))
+        payload = _payload(state, t0)
         payload["conversation_id"] = conv_id
-        _conversations.append(conv_id, req.question, payload.get("answer", ""), payload)
+        payload["trace_id"] = trace.trace_id
+        _conversations.append(conv_id, req.question, state.get("answer", ""), payload)
+        trace.update_metadata(
+            {
+                "mode": "qa",
+                "intent": payload.get("intent", ""),
+                "grounded": payload.get("grounded"),
+                "refused": payload.get("refused"),
+            }
+        )
+        trace.set_output(
+            {"answer": payload.get("answer", ""), "mode": "qa", "intent": payload.get("intent", "")}
+        )
         return payload
-    state = get_pipeline().graph.invoke(_initial_state(req.question, conv_id, False))
-    payload = _payload(state, t0)
-    payload["conversation_id"] = conv_id
-    _conversations.append(conv_id, req.question, state.get("answer", ""), payload)
-    return payload
 
 
 @app.post("/chat/stream")
@@ -276,31 +326,50 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
     def gen():
         t0 = time.perf_counter()
         state: dict = {"question": req.question}
-        try:
-            initial = _initial_state(req.question, conv_id, True)
-            for mode, chunk in graph.stream(initial, stream_mode=["updates", "custom"]):
-                if mode == "custom":
-                    if isinstance(chunk, dict) and chunk.get("type") == "token" and chunk.get("delta"):
-                        yield _sse({"type": "token", "delta": chunk.get("delta", "")})
-                    continue
-                for node, delta in (chunk or {}).items():
-                    if not isinstance(delta, dict):
+        with get_tracer().trace(
+            "api.chat.stream",
+            input={"question": req.question},
+            session_id=conv_id,
+            tags=["api", "chat", "stream"],
+        ) as trace:
+            try:
+                initial = _initial_state(req.question, conv_id, True)
+                for mode, chunk in _traced_iter(
+                    graph.stream(initial, stream_mode=["updates", "custom"]), trace
+                ):
+                    if mode == "custom":
+                        if isinstance(chunk, dict) and chunk.get("type") == "token" and chunk.get("delta"):
+                            yield _sse({"type": "token", "delta": chunk.get("delta", "")})
                         continue
-                    state.update(delta)
-                    yield _sse(
-                        {
-                            "type": "step",
-                            "node": node,
-                            "label": NODE_LABELS.get(node, node),
-                            "detail": _step_detail(node, delta),
-                        }
-                    )
-            payload = _payload(state, t0)
-            payload["conversation_id"] = conv_id
-            _conversations.append(conv_id, req.question, state.get("answer", ""), payload)
-            yield _sse({"type": "done", **payload})
-        except Exception as exc:  # noqa: BLE001
-            yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+                    for node, delta in (chunk or {}).items():
+                        if not isinstance(delta, dict):
+                            continue
+                        state.update(delta)
+                        yield _sse(
+                            {
+                                "type": "step",
+                                "node": node,
+                                "label": NODE_LABELS.get(node, node),
+                                "detail": _step_detail(node, delta),
+                            }
+                        )
+                payload = _payload(state, t0)
+                payload["conversation_id"] = conv_id
+                payload["trace_id"] = trace.trace_id
+                _conversations.append(conv_id, req.question, state.get("answer", ""), payload)
+                trace.update_metadata(
+                    {
+                        "mode": "qa",
+                        "intent": payload.get("intent", ""),
+                        "grounded": payload.get("grounded"),
+                        "refused": payload.get("refused"),
+                    }
+                )
+                trace.set_output({"answer": state.get("answer", ""), "mode": "qa"})
+                yield _sse({"type": "done", **payload})
+            except Exception as exc:  # noqa: BLE001
+                trace.update_metadata({"error": f"{type(exc).__name__}: {exc}"})
+                yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
 
     return StreamingResponse(
         gen(),
@@ -343,38 +412,50 @@ def chat_regenerate(req: RegenerateRequest) -> StreamingResponse:
     def gen():
         t0 = time.perf_counter()
         state: dict = {"question": question}
-        try:
-            initial = {
-                "question": question,
-                "history": _conversations.get_history(conv_id, exclude_last=True),
-                "stream_tokens": True,
-            }
-            for mode, chunk in graph.stream(initial, stream_mode=["updates", "custom"]):
-                if mode == "custom":
-                    if isinstance(chunk, dict) and chunk.get("type") == "token" and chunk.get("delta"):
-                        yield _sse({"type": "token", "delta": chunk.get("delta", "")})
-                    continue
-                for node, delta in (chunk or {}).items():
-                    if not isinstance(delta, dict):
+        with get_tracer().trace(
+            "api.chat.regenerate",
+            input={"question": question, "turn_index": idx},
+            session_id=conv_id,
+            tags=["api", "chat", "regenerate"],
+        ) as trace:
+            try:
+                initial = {
+                    "question": question,
+                    "history": _conversations.get_history(conv_id, exclude_last=True),
+                    "stream_tokens": True,
+                }
+                for mode, chunk in _traced_iter(
+                    graph.stream(initial, stream_mode=["updates", "custom"]), trace
+                ):
+                    if mode == "custom":
+                        if isinstance(chunk, dict) and chunk.get("type") == "token" and chunk.get("delta"):
+                            yield _sse({"type": "token", "delta": chunk.get("delta", "")})
                         continue
-                    state.update(delta)
-                    yield _sse(
-                        {
-                            "type": "step",
-                            "node": node,
-                            "label": NODE_LABELS.get(node, node),
-                            "detail": _step_detail(node, delta),
-                        }
-                    )
-            payload = _payload(state, t0)
-            payload["conversation_id"] = conv_id
-            payload["regenerated"] = True
-            payload["turn_index"] = idx
-            _conversations.replace_last(conv_id, question, state.get("answer", ""), payload)
-            _feedback.clear_turn(conv_id, idx)
-            yield _sse({"type": "done", **payload})
-        except Exception as exc:  # noqa: BLE001
-            yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+                    for node, delta in (chunk or {}).items():
+                        if not isinstance(delta, dict):
+                            continue
+                        state.update(delta)
+                        yield _sse(
+                            {
+                                "type": "step",
+                                "node": node,
+                                "label": NODE_LABELS.get(node, node),
+                                "detail": _step_detail(node, delta),
+                            }
+                        )
+                payload = _payload(state, t0)
+                payload["conversation_id"] = conv_id
+                payload["trace_id"] = trace.trace_id
+                payload["regenerated"] = True
+                payload["turn_index"] = idx
+                _conversations.replace_last(conv_id, question, state.get("answer", ""), payload)
+                _feedback.clear_turn(conv_id, idx)
+                trace.update_metadata({"regenerated": True, "turn_index": idx})
+                trace.set_output({"answer": state.get("answer", ""), "regenerated": True})
+                yield _sse({"type": "done", **payload})
+            except Exception as exc:  # noqa: BLE001
+                trace.update_metadata({"error": f"{type(exc).__name__}: {exc}"})
+                yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
 
     return StreamingResponse(
         gen(),
@@ -460,26 +541,69 @@ def assistant_run_api(req: AssistantRunRequest) -> dict:
     request_id = (req.request_id or "").strip()
     if len(request_id) > 120:
         raise HTTPException(status_code=400, detail="request_id 最长 120 字符")
-    try:
-        return get_assistant_service().run(question, request_id or None)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"工具助手调用失败：{type(exc).__name__}: {exc}") from exc
+    with get_tracer().trace(
+        "api.assistant.run",
+        input={"question": question, "request_id": request_id},
+        session_id=request_id or None,
+        tags=["api", "assistant", "tool"],
+    ) as trace:
+        try:
+            result = get_assistant_service().run(question, request_id or None)
+            trace.update_metadata(
+                {
+                    "status": result.get("status"),
+                    "tool_names": [t.get("name") for t in (result.get("tool_trace") or [])],
+                    "confirmation_id": (
+                        (result.get("pending_confirmation") or {}).get("confirmation_id")
+                    ),
+                }
+            )
+            trace.set_output(
+                {
+                    "status": result.get("status"),
+                    "answer": result.get("answer", ""),
+                    "request_id": result.get("request_id"),
+                }
+            )
+            return result
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"工具助手调用失败：{type(exc).__name__}: {exc}") from exc
 
 
 @app.post("/assistant/confirm")
 def assistant_confirm_api(req: AssistantConfirmRequest) -> dict:
     """人工确认/拒绝审批单；重复确认幂等，拒绝永不执行写工具。"""
-    try:
-        result = get_assistant_service().confirm(
-            req.confirmation_id.strip(), bool(req.approve), (req.note or "").strip()
+    with get_tracer().trace(
+        "api.assistant.confirm",
+        input={
+            "confirmation_id": req.confirmation_id,
+            "approve": req.approve,
+            "note": req.note,
+        },
+        metadata={"tool": "assistant_approval"},
+        tags=["api", "assistant", "approval"],
+    ) as trace:
+        try:
+            result = get_assistant_service().confirm(
+                req.confirmation_id.strip(), bool(req.approve), (req.note or "").strip()
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"审批执行失败：{type(exc).__name__}: {exc}") from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail=f"审批单不存在：{req.confirmation_id}")
+        trace.update_metadata(
+            {"status": result.get("status"), "request_id": result.get("request_id")}
         )
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"审批执行失败：{type(exc).__name__}: {exc}") from exc
-    if result is None:
-        raise HTTPException(status_code=404, detail=f"审批单不存在：{req.confirmation_id}")
-    return result
+        trace.set_output(
+            {
+                "status": result.get("status"),
+                "answer": result.get("answer", ""),
+                "reused": result.get("reused"),
+            }
+        )
+        return result
 
 
 @app.get("/assistant/drafts")
@@ -515,12 +639,20 @@ async def apply_precheck_api(
     payload = [(f.filename or "file", await f.read()) for f in files]
     self_report = (snap.get("plan") or {}).get("precheck_text") or precheck_text(snap.get("slots") or {})
     service = get_precheck_service()
-    try:
-        case = await run_in_threadpool(service.start, self_report, payload)
-        await run_in_threadpool(apply_service.attach_precheck, conversation_id, case["case_id"])
-        return case
-    except PrecheckError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_tracer().trace(
+        "api.apply.precheck",
+        input={"conversation_id": conversation_id, "files": [name for name, _ in payload]},
+        session_id=conversation_id,
+        tags=["api", "apply", "precheck"],
+    ) as trace:
+        try:
+            case = await run_in_threadpool(service.start, self_report, payload)
+            await run_in_threadpool(apply_service.attach_precheck, conversation_id, case["case_id"])
+            trace.update_metadata({"case_id": case.get("case_id"), "status": case.get("status")})
+            trace.set_output({"case_id": case.get("case_id"), "status": case.get("status")})
+            return case
+        except PrecheckError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------- 办事材料预检（Multi-Agent：Supervisor + 4 子 Agent + 人工复核） ----------------
@@ -552,10 +684,18 @@ async def precheck_api(
     """
     payload = [(f.filename or "file", await f.read()) for f in files]
     service = get_precheck_service()
-    try:
-        return await run_in_threadpool(service.start, self_report, payload)
-    except PrecheckError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_tracer().trace(
+        "api.precheck.start",
+        input={"self_report": self_report[:500], "files": [name for name, _ in payload]},
+        tags=["api", "precheck"],
+    ) as trace:
+        try:
+            case = await run_in_threadpool(service.start, self_report, payload)
+            trace.update_metadata({"case_id": case.get("case_id"), "status": case.get("status")})
+            trace.set_output({"case_id": case.get("case_id"), "status": case.get("status")})
+            return case
+        except PrecheckError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/precheck")
@@ -576,10 +716,19 @@ def precheck_detail_api(case_id: str) -> dict:
 def precheck_review_api(case_id: str, req: ReviewRequest) -> dict:
     """人工复核：resume 被 interrupt 挂起的图，写回 review_decision 并 finalize。"""
     service = get_precheck_service()
-    try:
-        return service.resume(case_id, req.decision, req.comment)
-    except PrecheckError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_tracer().trace(
+        "api.precheck.review",
+        input={"case_id": case_id, "decision": req.decision, "comment": req.comment},
+        session_id=case_id,
+        tags=["api", "precheck", "human-review"],
+    ) as trace:
+        try:
+            case = service.resume(case_id, req.decision, req.comment)
+            trace.update_metadata({"status": case.get("status")})
+            trace.set_output({"case_id": case_id, "status": case.get("status")})
+            return case
+        except PrecheckError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------- 答案反馈（👍/👎 + 原因，Redis 存储；供质量分析 / 回显） ----------------
@@ -614,6 +763,14 @@ def feedback_api(req: FeedbackRequest) -> dict:
     record = _feedback.add(
         req.conversation_id, req.turn_index, vote, reason if vote == "down" else "", req.comment, mode
     )
+    trace_id = str(msgs[req.turn_index].get("trace_id") or "")
+    if trace_id:
+        get_tracer().score_trace(
+            trace_id,
+            "user.feedback",
+            1.0 if vote == "up" else 0.0,
+            comment=(reason + " " + (req.comment or "")).strip(),
+        )
     return {"ok": True, "feedback": record}
 
 

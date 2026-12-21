@@ -66,6 +66,17 @@ class Settings(BaseSettings):
 
     data_dir: Path = Path("data")
 
+    # ---- Observability（可选 Langfuse；无 Key 时仍可写本地 JSONL trace） ----
+    langfuse_enabled: bool = False
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_environment: str = "local"
+    langfuse_release: str = "gov-policy-rag@0.9.0"
+    langfuse_sample_rate: float = 1.0
+    trace_jsonl_enabled: bool = True
+    trace_jsonl_path: Path = Path("data/traces/traces.jsonl")
+
     @property
     def raw_dir(self) -> Path:
         return self.data_dir / "raw"

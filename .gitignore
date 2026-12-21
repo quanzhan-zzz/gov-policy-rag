@@ -11,3 +11,4 @@ data/eval/results.jsonl
 .ruff_cache/
 
 .DS_Store
+data/traces/

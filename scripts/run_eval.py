@@ -22,8 +22,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from policy_rag.config import get_settings
-from policy_rag.llm import prompts
+from policy_rag.evaluation import judge_answer
 from policy_rag.llm.client import LLMClient
+from policy_rag.observability import get_tracer
 from policy_rag.pipeline import build_pipeline
 
 # 没有走 refuse 分支、但正文自己说明"资料不足/无法回答"的，同样算拒答
@@ -54,39 +55,77 @@ def retrieval_metrics(retrieved_ids: list[str], gold_ids: list[str]) -> tuple[fl
     return recall, mrr
 
 
-VALID_VERDICTS = {"correct", "partial", "wrong"}
-
-
-def judge_answer(llm: LLMClient, item: dict, answer: str) -> dict:
-    """LLM-as-judge：判决必须是 correct/partial/wrong；返回空或非法时重试（最多 3 次）。"""
-    user = (
-        f"【问题】{item['question']}\n"
-        f"【参考答案】{item.get('gold_answer', '')}\n"
-        f"【要点】{json.dumps(item.get('key_points', []), ensure_ascii=False)}\n"
-        f"【禁止内容】{json.dumps(item.get('must_not', []), ensure_ascii=False)}\n"
-        f"【模型回答】{answer}"
-    )
-    last: dict = {}
-    for attempt in range(3):
-        data = llm.chat_json(prompts.JUDGE_SYSTEM, user)
-        verdict = str(data.get("verdict", "")).strip().lower()
-        last = {
-            "verdict": verdict if verdict in VALID_VERDICTS else "wrong",
-            "score": float(data.get("score", 0) or 0),
-            "reason": data.get("reason", ""),
-        }
-        if verdict in VALID_VERDICTS:
-            return last
-        time.sleep(0.8 * (attempt + 1))
-    return last
-
-
 def pct(x: float) -> str:
     return f"{x * 100:.1f}%"
 
 
-def evaluate_item(pipeline, llm: LLMClient, item: dict) -> dict:
+def _warmup_pipeline(pipeline) -> None:
+    """并发评测前在主线程加载共享模型，避免多个线程同时首次初始化导致卡住。"""
+    try:
+        if getattr(pipeline.llm, "embedding_enabled", False):
+            pipeline.llm.embed(["预热"])
+        if getattr(pipeline.reranker, "enabled", False):
+            pipeline.reranker.warmup()
+        pipeline.bm25.search("预热", top_k=1)
+    except Exception as exc:  # noqa: BLE001 - 预热失败仍继续，主流程会暴露真实错误
+        print(f"[warmup] skipped: {type(exc).__name__}: {exc}")
+
+
+def evaluate_item(pipeline, llm: LLMClient, item: dict, trace_session: str | None = None) -> dict:
     """跑单题并返回评测行（可在线程池中并发调用：图 invoke 无共享可变状态）。"""
+    with get_tracer().trace(
+        "eval.item",
+        input={"id": item["id"], "question": item["question"]},
+        session_id=trace_session,
+        metadata={
+            "eval_id": item["id"],
+            "category": item.get("category", ""),
+            "difficulty": item.get("difficulty", ""),
+            "expected_behavior": item.get("expected_behavior", "answer"),
+        },
+        tags=["eval", item.get("category", "unknown"), item.get("difficulty", "medium")],
+    ) as trace:
+        row: dict | None = None
+        for attempt in range(1, 4):
+            try:
+                row = _evaluate_item_body(pipeline, llm, item)
+                trace.update_metadata({"attempt": attempt})
+                break
+            except Exception as exc:
+                trace.update_metadata(
+                    {"attempt": attempt, "last_error": f"{type(exc).__name__}: {exc}"}
+                )
+                if attempt >= 3:
+                    raise
+                print(
+                    f"  ! {item['id']} 第 {attempt} 次失败，2s 后重试：{type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+                time.sleep(2.0 * attempt)
+        if row is None:
+            raise RuntimeError(f"{item['id']} 未产生评测结果")
+        row["trace_id"] = trace.trace_id
+        trace.score("eval.recall_at_k", float(row["recall@k"]))
+        trace.score("eval.mrr", float(row["mrr"]))
+        trace.score("eval.passed", 1.0 if row["passed"] else 0.0)
+        trace.score("eval.latency_ms", float(row["latency_ms"]))
+        if row["verdict"] in {"correct", "partial", "wrong"}:
+            trace.score("judge.score", float(row["score"]))
+            trace.score("judge.verdict", row["verdict"], data_type="CATEGORICAL")
+        trace.set_output(
+            {
+                "answer": row["answer"][:1200],
+                "verdict": row["verdict"],
+                "judge_reason": row["judge_reason"],
+                "passed": row["passed"],
+                "grounded": row["grounded"],
+                "trace_id": row["trace_id"],
+            }
+        )
+        return row
+
+
+def _evaluate_item_body(pipeline, llm: LLMClient, item: dict) -> dict:
     t0 = time.perf_counter()
     history = item.get("history") or []
     state = pipeline.graph.invoke({"question": item["question"], "history": history})
@@ -150,12 +189,15 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--out", default="data/eval/report.md")
     parser.add_argument("--results", default="", help="逐题结果 jsonl 路径（默认与 --out 同目录的 results.jsonl）")
-    parser.add_argument("--concurrency", type=int, default=1, help="并发评测线程数（默认 1；3 左右可把 31 题从 ~4 分钟压到 ~1.5 分钟）")
+    parser.add_argument("--concurrency", type=int, default=1, help="并发评测线程数（默认 1；3 左右可把 50 题从 ~6 分钟压到 ~2 分钟）")
+    parser.add_argument("--session-id", default="", help="Langfuse session_id（默认 eval-时间戳）")
     args = parser.parse_args()
 
     settings = get_settings()
     llm = LLMClient(settings)
     pipeline = build_pipeline(settings)
+    if args.concurrency > 1:
+        _warmup_pipeline(pipeline)
 
     items: list[dict] = []
     with open(args.questions, encoding="utf-8") as f:
@@ -170,6 +212,9 @@ def main() -> None:
         return
 
     total = len(items)
+    run_session = args.session_id.strip() or ("eval-" + time.strftime("%Y%m%d-%H%M%S"))
+    tracer = get_tracer()
+    print(f"trace backend={tracer.backend} session_id={run_session}")
 
     def log_row(done: int, row: dict) -> None:
         print(
@@ -181,7 +226,9 @@ def main() -> None:
     if args.concurrency > 1:
         rows_by_id: dict[str, dict] = {}
         with ThreadPoolExecutor(max_workers=args.concurrency) as ex:
-            futures = {ex.submit(evaluate_item, pipeline, llm, item): item for item in items}
+            futures = {
+                ex.submit(evaluate_item, pipeline, llm, item, run_session): item for item in items
+            }
             for done, fut in enumerate(as_completed(futures), start=1):
                 row = fut.result()
                 rows_by_id[row["id"]] = row
@@ -189,7 +236,7 @@ def main() -> None:
         rows = [rows_by_id[it["id"]] for it in items]  # 按评测集顺序还原
     else:
         for idx, item in enumerate(items, start=1):
-            row = evaluate_item(pipeline, llm, item)
+            row = evaluate_item(pipeline, llm, item, run_session)
             rows.append(row)
             log_row(idx, row)
 
@@ -243,6 +290,9 @@ def main() -> None:
     lines.append(f"- 评测集：`{args.questions}`，共 {len(rows)} 题")
     lines.append(f"- 配置：LLM `{settings.llm_model}` ｜ Embedding `{emb_desc}` ｜ Rerank：{rerank_desc} ｜ {switches}")
     lines.append(
+        f"- 追踪：backend=`{tracer.backend}` ｜ session_id=`{run_session}` ｜ 本地 JSONL=`{tracer.local_path}`"
+    )
+    lines.append(
         f"- 题型：答案类 {len(answer_rows)}、直接回复 {len(direct_rows)}、应拒答 {len(refuse_rows)}、应澄清 {len(clarify_rows)}"
         f"（其中带金标分块的检索题 {len(retrieval_rows)}）\n"
     )
@@ -261,7 +311,7 @@ def main() -> None:
     lines.append("")
 
     lines.append("## 分类别\n")
-    lines.append(f"| 类别 | 题数 | Recall@K | 通过率 | 平均延迟 |")
+    lines.append("| 类别 | 题数 | Recall@K | 通过率 | 平均延迟 |")
     lines.append("|---|---|---|---|---|")
     by_cat: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
@@ -295,6 +345,7 @@ def main() -> None:
     with results_path.open("w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    tracer.flush()
     print(f"\n报告已写入 {out_path} ｜ 逐题结果 {results_path}")
 
 
