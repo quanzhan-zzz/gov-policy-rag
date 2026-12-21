@@ -315,6 +315,69 @@
   .pc-again { margin-top: 14px; }
   .pc-again button { border: 1px solid #c7d7fe; color: var(--primary); background: #fff; border-radius: 10px; padding: 7px 14px; font-size: 12.5px; cursor: pointer; font-family: inherit; }
 
+  /* ---------- AI 工具助手（Function Calling + 人工审批） ---------- */
+  .as-mask { position: fixed; inset: 0; z-index: 72; background: rgba(15, 23, 42, .45); backdrop-filter: blur(2px); }
+  .as-modal { position: fixed; z-index: 73; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(980px, 95vw); max-height: 90vh;
+    display: flex; flex-direction: column; background: #fff; border-radius: 20px; box-shadow: 0 30px 80px rgba(15, 23, 42, .30); overflow: hidden; }
+  .as-head { display: flex; align-items: flex-start; justify-content: space-between; padding: 18px 22px 14px; border-bottom: 1px solid var(--line); }
+  .as-body { padding: 18px 22px 22px; overflow-y: auto; }
+  .as-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(260px, .85fr); gap: 18px; }
+  .as-prompts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .as-prompt { border: 1px solid #dbe4f7; background: #f8faff; color: #34508b; border-radius: 999px; padding: 6px 11px; font-size: 12px; cursor: pointer; font-family: inherit; }
+  .as-prompt:hover { background: var(--primary-soft); border-color: #b9ccff; }
+  #asQuestion { width: 100%; border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px; font-family: inherit; font-size: 13.5px; line-height: 1.6; resize: vertical; outline: none; color: var(--ink); }
+  #asQuestion:focus { border-color: #93b4ff; box-shadow: 0 0 0 4px rgba(59, 130, 246, .12); }
+  .as-run-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .as-run-btn { width: auto; margin: 0; padding: 9px 18px; }
+  .as-run-btn:disabled { opacity: .55; cursor: wait; }
+  .as-hint { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+  .as-status { margin-top: 12px; border-radius: 10px; padding: 9px 12px; font-size: 12.5px; line-height: 1.55; }
+  .as-status.info { background: var(--primary-soft); color: var(--primary); }
+  .as-status.ok { background: var(--ok-soft); color: var(--ok); }
+  .as-status.warn { background: var(--warn-soft); color: var(--warn); }
+  .as-status.bad { background: #fef2f2; color: #b91c1c; }
+  .as-result-card { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .as-answer { border: 1px solid var(--line); border-radius: 14px; background: #fcfdff; padding: 12px 14px; font-size: 13px; line-height: 1.75; color: #1e293b; }
+  .as-answer p { margin: 0 0 6px; }
+  .as-answer p:last-child { margin-bottom: 0; }
+  .as-trace { display: flex; flex-direction: column; gap: 6px; }
+  .as-trace-title { font-size: 11.5px; color: var(--muted); font-weight: 700; letter-spacing: .03em; }
+  .as-trace-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; background: #fff; font-size: 11.5px; }
+  .as-trace-name { font-family: var(--mono); font-weight: 700; color: #1e293b; }
+  .as-trace-arg { color: #64748b; word-break: break-all; }
+  .as-trace-state { margin-left: auto; border-radius: 999px; padding: 2px 8px; font-size: 10.5px; }
+  .as-trace-state.ok { background: var(--ok-soft); color: var(--ok); }
+  .as-trace-state.bad { background: #fef2f2; color: #b91c1c; }
+  .as-trace-state.warn { background: var(--warn-soft); color: var(--warn); }
+  .as-confirm { border: 1.5px solid #fcd34d; border-radius: 14px; background: #fffbeb; padding: 13px 14px; }
+  .as-confirm-title { font-size: 13px; font-weight: 700; color: #92400e; display: flex; align-items: center; gap: 6px; }
+  .as-confirm-sub { font-size: 12px; color: #a16207; margin-top: 4px; line-height: 1.6; }
+  .as-preview { margin-top: 10px; border: 1px solid #fde68a; border-radius: 10px; background: #fff; padding: 9px 11px; font-size: 12px; color: #334155; line-height: 1.65; }
+  .as-preview-mats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+  .as-mat-chip { background: var(--primary-soft); color: var(--primary); border-radius: 999px; padding: 2px 8px; font-size: 11.5px; }
+  .as-confirm-actions { display: flex; gap: 8px; margin-top: 11px; flex-wrap: wrap; }
+  .as-btn { border: 1px solid var(--line); border-radius: 10px; background: #fff; color: #334155; cursor: pointer; font-family: inherit; font-size: 12.5px; font-weight: 600; padding: 8px 14px; }
+  .as-btn:disabled { opacity: .55; cursor: wait; }
+  .as-btn.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .as-btn.ok { background: var(--ok); color: #fff; border-color: var(--ok); }
+  .as-btn.danger { color: #b91c1c; border-color: #fecaca; background: #fff; }
+  .as-side { border-left: 1px solid var(--line); padding-left: 16px; min-height: 260px; display: flex; flex-direction: column; }
+  .as-side-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 700; color: #334155; }
+  .as-link { border: 0; background: transparent; color: var(--primary); font-size: 12px; cursor: pointer; font-family: inherit; }
+  .as-drafts { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 390px; }
+  .as-draft-card { border: 1px solid var(--line); border-radius: 12px; background: #fcfdff; padding: 9px 10px; font-size: 12px; color: #334155; }
+  .as-draft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: #1e293b; }
+  .as-draft-status { font-size: 10.5px; border-radius: 999px; padding: 2px 7px; background: var(--ok-soft); color: var(--ok); }
+  .as-draft-meta { color: var(--muted); font-size: 11px; margin-top: 4px; line-height: 1.5; word-break: break-all; }
+  .as-draft-mats { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .as-side-note { color: #94a3b8; font-size: 11px; line-height: 1.65; margin-top: 10px; }
+  @media (max-width: 760px) {
+    .as-grid { grid-template-columns: 1fr; }
+    .as-side { border-left: 0; border-top: 1px solid var(--line); padding-left: 0; padding-top: 14px; }
+    .as-body { padding: 14px; }
+    .as-head { padding: 15px 16px 12px; }
+  }
+
   /* ---------- 边聊边办（对话式办事引导） ---------- */
   .apply-wrap { margin-top: 12px; }
   .apply-card { border: 1px solid #dbe4f7; border-radius: 16px; background: linear-gradient(180deg, #f8faff 0%, #ffffff 140px); overflow: hidden; }
@@ -454,6 +517,7 @@
     </div>
     <div class="topbar-right">
       <span class="status" id="status"><i class="dot"></i><span id="statusText">连接中…</span></span>
+      <button class="ghost-btn" id="assistantBtn" type="button">工具助手</button>
       <button class="ghost-btn" id="precheckBtn" type="button">材料预检</button>
       <button class="ghost-btn" id="kbBtn" type="button">知识库 <span class="count-pill" id="docCount">0</span></button>
       <button class="ghost-btn" id="clearBtn" type="button">新对话</button>
@@ -517,6 +581,43 @@
       <div id="pcResult" hidden></div>
     </div>
   </div>
+  <div class="as-mask" id="asMask" hidden></div>
+  <section class="as-modal" id="asModal" hidden aria-label="AI 工具助手">
+    <div class="as-head">
+      <div>
+        <div class="drawer-title">AI 工具助手</div>
+        <div class="drawer-sub">Function Calling + 混合检索 + 人工审批 · <span id="asBackend">加载中…</span></div>
+      </div>
+      <button class="icon-btn" id="asClose" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="as-body">
+      <div class="as-grid">
+        <div class="as-main">
+          <div class="as-prompts">
+            <button type="button" class="as-prompt" data-q="帮我生成公租房申请材料清单草稿">生成公租房材料草稿</button>
+            <button type="button" class="as-prompt" data-q="公租房申请法定办结时限是多少个工作日？">问法定办结时限</button>
+            <button type="button" class="as-prompt" data-q="个体工商户信息确认咨询电话是多少？">问个体户咨询电话</button>
+          </div>
+          <label class="pc-label" for="asQuestion">输入要调用工具的任务</label>
+          <textarea id="asQuestion" rows="2" placeholder="例如：帮我生成公租房申请材料清单草稿。写操作会先停在待确认，不会自动保存。"></textarea>
+          <div class="as-run-row">
+            <button class="new-chat-btn as-run-btn" id="asRunBtn" type="button">运行工具循环</button>
+            <span class="as-hint">模型只负责选工具；是否保存由你点击确认。</span>
+          </div>
+          <div class="as-status" id="asStatus" hidden></div>
+          <div id="asResult" hidden></div>
+        </div>
+        <aside class="as-side">
+          <div class="as-side-head">
+            <div>已确认草稿 <span class="count-pill" id="asDraftCount">0</span></div>
+            <button class="as-link" id="asRefreshDrafts" type="button">刷新</button>
+          </div>
+          <div class="as-drafts" id="asDrafts"></div>
+          <div class="as-side-note">草稿保存在 Postgres 的 tool_drafts；重复提交按 request_id 幂等，审批记录保存在 tool_approvals。</div>
+        </aside>
+      </div>
+    </div>
+  </section>
   <div class="drawer-mask" id="drawerMask" hidden></div>
   <aside class="drawer" id="drawer" aria-hidden="true">
     <div class="drawer-head">
@@ -568,6 +669,19 @@
   const statusEl = $('#status');
   const statusText = $('#statusText');
   const clearBtn = $('#clearBtn');
+  const assistantBtn = $('#assistantBtn');
+  const asMask = $('#asMask');
+  const asModal = $('#asModal');
+  const asClose = $('#asClose');
+  const asQuestion = $('#asQuestion');
+  const asRunBtn = $('#asRunBtn');
+  const asStatus = $('#asStatus');
+  const asResult = $('#asResult');
+  const asDrafts = $('#asDrafts');
+  const asDraftCount = $('#asDraftCount');
+  const asBackend = $('#asBackend');
+  const asRefreshDrafts = $('#asRefreshDrafts');
+  let asBusy = false;
 
   const EXAMPLES = [
     '我想申请公租房，帮我边聊边办',
@@ -1967,6 +2081,208 @@
     });
   });
 
+  /* ---------- AI 工具助手（Function Calling + 人工审批） ---------- */
+  function newAssistantRequestId() {
+    if (window.crypto && crypto.randomUUID) return 'asst-' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+    return 'asst-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
+  function assistantSetStatus(msg, kind) {
+    if (!asStatus) return;
+    if (!msg) { asStatus.hidden = true; return; }
+    asStatus.hidden = false;
+    asStatus.className = 'as-status ' + (kind || 'info');
+    asStatus.textContent = msg;
+  }
+
+  function renderToolTrace(trace) {
+    if (!Array.isArray(trace) || !trace.length) return '';
+    const rows = trace.map((t) => {
+      let stateClass = 'ok', stateLabel = '成功';
+      if (t.requires_confirmation && t.confirmed === true) {
+        stateLabel = '已确认执行';
+      } else if (t.requires_confirmation && t.confirmed === false) {
+        stateClass = 'warn';
+        stateLabel = t.error === '用户拒绝写操作' ? '已拒绝' : '待确认';
+      } else if (!t.ok) {
+        stateClass = 'bad'; stateLabel = '失败';
+      }
+      let arg = '';
+      try {
+        arg = JSON.stringify(t.arguments || {});
+        if (arg.length > 120) arg = arg.slice(0, 120) + '…';
+      } catch (e) { arg = String(t.arguments || ''); }
+      return '<div class="as-trace-row">' +
+        '<span class="as-trace-name">' + escapeHtml(t.name || 'tool') + '</span>' +
+        '<span class="as-trace-arg">' + escapeHtml(arg) + '</span>' +
+        '<span class="as-trace-state ' + stateClass + '">' + escapeHtml(stateLabel) + '</span>' +
+      '</div>';
+    }).join('');
+    return '<div class="as-trace"><div class="as-trace-title">工具调用轨迹</div>' + rows + '</div>';
+  }
+
+  function renderAssistantResult(data) {
+    if (!asResult || !data) return;
+    let html = '<div class="as-result-card">';
+    html += '<div class="as-answer">' + formatAnswer(data.answer || '（无回答文本）') + '</div>';
+    html += renderToolTrace(data.tool_trace || []);
+
+    const p = data.pending_confirmation;
+    if (p) {
+      const pv = p.preview || {};
+      let preview = '';
+      if (pv.kind === 'checklist_draft') {
+        const mats = (pv.materials || []).map((m) => '<span class="as-mat-chip">' + escapeHtml(m) + '</span>').join('');
+        preview = '<div class="as-preview">' +
+          '<div><b>' + escapeHtml(pv.matter_name || pv.matter || '材料清单') + '</b>' +
+          (pv.applicant_type ? ' · ' + escapeHtml(pv.applicant_type) : '') + '</div>' +
+          (mats ? '<div class="as-preview-mats">' + mats + '</div>' : '') +
+          (pv.materials_note ? '<div>' + escapeHtml(pv.materials_note) + '</div>' : '') +
+          (pv.note ? '<div>备注：' + escapeHtml(pv.note) + '</div>' : '') +
+        '</div>';
+      } else {
+        preview = '<div class="as-preview">' + escapeHtml(pv.message || '该操作需要人工确认后才会执行。') + '</div>';
+      }
+      html += '<div class="as-confirm" data-cid="' + escapeHtml(p.confirmation_id || '') + '">' +
+        '<div class="as-confirm-title">⚠ 写操作待确认 · ' + escapeHtml(p.tool || '') + '</div>' +
+        '<div class="as-confirm-sub">确认后才会写入草稿存储；取消不会执行任何写操作。</div>' +
+        preview +
+        '<div class="as-confirm-actions">' +
+          '<button class="as-btn ok" type="button" data-assistant-approve="true">确认保存</button>' +
+          '<button class="as-btn danger" type="button" data-assistant-approve="false">取消</button>' +
+        '</div>' +
+      '</div>';
+    }
+    if (data.status === 'approved' && data.result && data.result.draft) {
+      html += '<div class="as-preview"><b>已保存草稿</b> · ' +
+        escapeHtml(data.result.draft.matter_name || '材料清单') +
+        (data.result.draft.draft_id ? ' · ' + escapeHtml(data.result.draft.draft_id) : '') + '</div>';
+    }
+    html += '</div>';
+    asResult.hidden = false;
+    asResult.innerHTML = html;
+    asResult.querySelectorAll('[data-assistant-approve]').forEach((btn) => {
+      btn.addEventListener('click', () => confirmAssistant(btn.dataset.assistantApprove === 'true', btn));
+    });
+  }
+
+  async function loadAssistantDrafts() {
+    if (!asDrafts) return;
+    try {
+      const r = await fetch('/assistant/drafts');
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      if (asBackend) asBackend.textContent = data.backend === 'postgres' ? 'Postgres 持久化' : '内存兜底（仅本次进程）';
+      if (asDraftCount) asDraftCount.textContent = String(data.total || 0);
+      const drafts = data.drafts || [];
+      if (!drafts.length) {
+        asDrafts.innerHTML = '<div class="as-side-note">还没有已确认草稿。先运行一次「生成材料清单草稿」，再点击确认保存。</div>';
+        return;
+      }
+      asDrafts.innerHTML = drafts.map((d) => {
+        const mats = (d.materials || []).map((m) => '<span class="as-mat-chip">' + escapeHtml(m) + '</span>').join('');
+        const note = d.materials_note ? '<div class="as-draft-meta">' + escapeHtml(d.materials_note) + '</div>' : '';
+        return '<div class="as-draft-card">' +
+          '<div class="as-draft-head"><span>' + escapeHtml(d.matter_name || d.matter || '材料清单') + '</span>' +
+          '<span class="as-draft-status">已确认</span></div>' +
+          (mats ? '<div class="as-draft-mats">' + mats + '</div>' : '') + note +
+          '<div class="as-draft-meta">' + escapeHtml((d.applicant_type || '未填写申请人类型')) + ' · ' + formatConvTime(d.created_at) + '</div>' +
+          '<div class="as-draft-meta">request_id: ' + escapeHtml(d.request_id || '') + '</div>' +
+        '</div>';
+      }).join('');
+    } catch (e) {
+      asDrafts.innerHTML = '<div class="as-side-note">草稿列表加载失败：' + escapeHtml(e.message || e) + '</div>';
+    }
+  }
+
+  async function confirmAssistant(approve, btn) {
+    if (asBusy) return;
+    const box = btn ? btn.closest('.as-confirm') : null;
+    const cid = box ? box.dataset.cid : '';
+    if (!cid) return;
+    asBusy = true;
+    if (asRunBtn) asRunBtn.disabled = true;
+    if (box) box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    assistantSetStatus(approve ? '正在确认并保存草稿…' : '正在取消本次写操作…', 'info');
+    try {
+      const r = await fetch('/assistant/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmation_id: cid, approve: approve, note: approve ? '前端人工确认' : '前端人工取消' })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      renderAssistantResult(data);
+      if (data.status === 'approved') assistantSetStatus('审批通过，草稿已确认保存。', 'ok');
+      else if (data.status === 'rejected') assistantSetStatus('已取消，本次未保存任何草稿。', 'warn');
+      else assistantSetStatus('当前审批状态：' + (data.status || '未知'), 'info');
+      loadAssistantDrafts();
+    } catch (e) {
+      assistantSetStatus('审批失败：' + (e.message || e), 'bad');
+      if (box) box.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    } finally {
+      asBusy = false;
+      if (asRunBtn) asRunBtn.disabled = false;
+    }
+  }
+
+  async function runAssistant() {
+    if (!asQuestion || asBusy) return;
+    const question = asQuestion.value.trim();
+    if (!question) { toast('请输入要交给工具助手的任务', false); return; }
+    asBusy = true;
+    if (asRunBtn) asRunBtn.disabled = true;
+    if (asResult) { asResult.hidden = true; asResult.innerHTML = ''; }
+    assistantSetStatus('模型正在选择工具并执行只读步骤…', 'info');
+    try {
+      const r = await fetch('/assistant/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: question, request_id: newAssistantRequestId() })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      renderAssistantResult(data);
+      if (data.status === 'pending_confirmation') assistantSetStatus('写操作等待人工确认，当前尚未保存。', 'warn');
+      else assistantSetStatus('工具循环完成。', 'ok');
+      loadAssistantDrafts();
+    } catch (e) {
+      assistantSetStatus('工具助手调用失败：' + (e.message || e), 'bad');
+    } finally {
+      asBusy = false;
+      if (asRunBtn) asRunBtn.disabled = false;
+    }
+  }
+
+  function openAssistant() {
+    if (!asMask || !asModal) return;
+    asMask.hidden = false;
+    asModal.hidden = false;
+    loadAssistantDrafts();
+    if (asQuestion) asQuestion.focus();
+  }
+
+  function closeAssistant() {
+    if (asMask) asMask.hidden = true;
+    if (asModal) asModal.hidden = true;
+  }
+
+  if (assistantBtn) assistantBtn.addEventListener('click', openAssistant);
+  if (asClose) asClose.addEventListener('click', closeAssistant);
+  if (asMask) asMask.addEventListener('click', closeAssistant);
+  if (asRefreshDrafts) asRefreshDrafts.addEventListener('click', loadAssistantDrafts);
+  if (asRunBtn) asRunBtn.addEventListener('click', runAssistant);
+  if (asQuestion) asQuestion.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); runAssistant(); }
+  });
+  document.querySelectorAll('.as-prompt').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (!asQuestion) return;
+      asQuestion.value = b.dataset.q || '';
+      runAssistant();
+    });
+  });
+
   /* ---------- flow ---------- */
   function handleEvent(evt, asst) {
     if (evt.type === 'step') {
@@ -2171,6 +2487,7 @@
   loadConversations().then((convs) => {
     if (savedConvId && convs.some((c) => c.conversation_id === savedConvId)) openConversation(savedConvId);
   });
+  if (location.hash === '#assistant') openAssistant();
   if (location.hash === '#precheck') openPrecheck();   // 深链：/#precheck 打开材料预检
   if (location.hash === '#kb') openDrawer();   // 深链：/#kb 打开知识库抽屉
   input.focus();

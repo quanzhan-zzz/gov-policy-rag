@@ -1,6 +1,6 @@
 # 政务政策智能问答 RAG
 
-> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强；另有 **Function Calling / MCP 最小实验**（同一批 7 个工具、两种接入；真实 `HybridRetriever` + 写操作二次确认/幂等）。
+> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强；另有 **Function Calling / MCP 实验 + 首页「AI 工具助手」**（真实 `HybridRetriever` + 写操作人工审批/幂等 + Postgres 草稿/审计闭环）。
 
 ## 架构
 
@@ -48,7 +48,7 @@ src/policy_rag/
 ├── conversation.py      # ConversationStore：多轮会话历史（Redis LIST，TTL 7 天；不可用退内存）
 ├── feedback.py          # FeedbackStore：答案反馈（👍/👎 + 原因，HASH，TTL 7 天；统计）
 ├── suggestions.py       # 猜你想问：按话题的确定性追问模板库（0 额外 LLM）
-├── tools/               # Function Calling / MCP（5 只读 + 2 写工具、真实检索注入、写操作确认门控、MCP 同会话）
+├── tools/               # Function Calling / MCP（5 只读 + 2 写工具、真实检索、写审批、assistant_service/store）
 ├── llm_cache.py         # LLMCache：normalize/rewrite 的 LLM JSON 缓存（Redis，TTL 24h；不可用退内存）
 ├── job_store.py         # JobStore：上传任务状态（Redis HASH，TTL 24h；不可用退内存）
 └── api/
@@ -61,7 +61,7 @@ scripts/
 ├── run_precheck_eval.py # 预检 Multi-Agent 10 case 评测 → data/eval/precheck_report.md
 ├── run_apply_eval.py    # 边聊边办 15 场景评测（两事项）→ data/eval/apply_report.md
 └── run_tool_eval.py     # Function Calling 6 用例 × (auto/required) + 真实 HybridRetriever → data/eval/tool_call_report.md
-tests/                   # pytest 83 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/猜你想问/重答/工具与 MCP/接口级 TestClient）
+tests/                   # pytest 92 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/猜你想问/重答/工具与 MCP/工具助手 API/Postgres）
 data/
 ├── raw/                 # 放公开政策文件（pdf/docx/html/txt）
 ├── processed/           # chunks.jsonl / bm25.pkl（自动生成）
@@ -211,6 +211,10 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 | POST | `/precheck/{case_id}/review` | 人工复核：body `{decision: approve\|needs_info\|reject, comment?}`；`Command(resume=...)` 恢复图，返回最终报告（`final_report.status=reviewed`） |
 | POST | `/feedback` | 答案反馈：body `{conversation_id, turn_index, vote: up\|down, reason?, comment?}`（reason ∈ `wrong_answer / bad_citation / outdated / other`）；同轮重复提交覆盖 |
 | GET | `/feedback/stats` | 反馈聚合：`total / up / down / positive_rate / by_reason / by_mode / recent` |
+| POST | `/assistant/run` | 工具助手：跑 Function Calling tool loop；只读工具直接返回；写工具返回 `pending_confirmation`（不自动执行）；`request_id` 幂等 |
+| POST | `/assistant/confirm` | 人工确认/拒绝审批单：body `{confirmation_id, approve, note?}`；服务端只按已保存审批单执行，重复确认幂等，拒绝永不写入 |
+| GET | `/assistant/drafts` | 已确认材料清单草稿（Postgres `tool_drafts`，`request_id` 唯一，返回 backend） |
+| GET | `/assistant/approvals` | 最近审批审计（Postgres `tool_approvals`：问题/工具/参数/预览/决策备注/结果/时间） |
 
 ![对话历史](docs/ui-history-preview.png)
 
@@ -263,6 +267,21 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 - **取舍**：稳定业务流程用显式 LangGraph（可控/可测/可中断，31/31）；开放工具用 tool loop / MCP，两者**共用同一批工具实现**。
 
 详细说明与面试口径见 [docs/function-calling-mcp.md](docs/function-calling-mcp.md)。
+
+### 产品闭环：首页「AI 工具助手」+ 人工审批（v0.8.0）
+
+在 Function Calling 实验之上补了真正的产品入口：首页顶部「工具助手」→ 输入任务 → 展示工具调用轨迹 → 写操作弹出审批卡 → 用户确认/取消 → Postgres 落库 → 右侧「已确认草稿」与审批审计可查。
+
+| 接口 | 作用 |
+|---|---|
+| `POST /assistant/run` | 跑一次 tool loop；遇到写操作返回 `pending_confirmation`，不自动执行；`request_id` 幂等 |
+| `POST /assistant/confirm` | 对服务端保存的审批单确认/拒绝；状态 `pending → executing → approved/rejected/failed` 原子迁移 |
+| `GET /assistant/drafts` | 已确认材料清单草稿（Postgres `tool_drafts`，`request_id` 唯一约束） |
+| `GET /assistant/approvals` | 最近审批审计（Postgres `tool_approvals`：问题、参数、预览、决策备注、结果、时间） |
+
+实现要点：客户端只提交 `confirmation_id + approve`，**不能伪造工具名/参数**；创建和确认分两步，内部仍用 `confirm_token` 做业务确认；重复确认幂等，拒绝永不执行写操作；Postgres 不可用时才退回内存，接口响应里的 `backend` 会标明实际存储。
+
+![AI 工具助手：工具调用轨迹 + 人工审批 + 草稿列表](docs/tool-assistant-preview.png)
 
 ## 问答体验增强（引用定位 · 操作条 · 猜你想问 · 转人工）
 
@@ -576,8 +595,9 @@ flowchart TD
 - [x] Function Calling tool loop（首轮 required + 参数校验 + 结构化错误回填 + 写操作 `confirm_write` 门控 + max_rounds + trace）
 - [x] MCP server/client（同一批 7 个工具经 stdio 暴露，list_tools / call_tool 往返 + 同会话创建/确认/列表）
 - [x] Function Calling 对比评测（auto vs required，6 用例各 6/6；真实 `HybridRetriever` 27 分块；裸探测 auto 编造反例）
-- [x] 写操作两阶段确认 + `request_id` 幂等 + 1h TTL（当前进程内存储，单测覆盖同意/拒绝/重复确认/同会话 MCP）
-- [ ] 工具鉴权/租户隔离、工具级超时重试熔断、写操作持久化/审计、MCP HTTP 部署形态
+- [x] 工具层写操作两阶段确认 + `request_id` 幂等 + 1h TTL（独立工具/MCP 为内存 `DraftStore`，API 路径见下条 Postgres）
+- [x] 首页「AI 工具助手」产品闭环 + Postgres 审批/草稿持久化（`tool_approvals` / `tool_drafts`，原子状态迁移、审批轨迹、重复确认幂等）
+- [ ] 工具鉴权/租户隔离、审批人身份绑定、工具级超时重试熔断、MCP HTTP 部署形态
 - [ ] 接入更多事项 / 地区（配置化新增）
 - [x] 边聊边办优化：规则快速通道（跳过 LLM）+ 方案引用缓存（文档变更自动失效）+ 预检结果写回快照（刷新可恢复）+ 复核备注 + 上传限额（5 份 / 10MB）
 - [x] 接口级测试（FastAPI TestClient：路由 / SSE / 预检写回 / 限额）+ 修复初始化覆盖 localStorage 导致刷新不恢复会话的 bug

@@ -21,6 +21,8 @@ from policy_rag.ingest.indexer import get_document, list_documents
 from policy_rag.pipeline import build_pipeline
 from policy_rag.retrieval.retriever import HybridRetriever
 from policy_rag.suggestions import suggest_followups
+from policy_rag.tools.assistant_service import AssistantService
+from policy_rag.tools.assistant_store import make_approval_store, make_draft_store
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -44,11 +46,12 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="政务政策问答 RAG · 边聊边办", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="政务政策问答 RAG · 边聊边办", version="0.8.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 _pipeline = None
 _precheck_service = None
 _apply_service: ApplyService | None = None
+_assistant_service: AssistantService | None = None
 _conversations = ConversationStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
 _feedback = FeedbackStore(get_settings().redis_url, get_settings().redis_ttl_seconds)
 
@@ -70,6 +73,17 @@ def get_pipeline():
 class ChatRequest(BaseModel):
     question: str
     conversation_id: str | None = None
+
+
+class AssistantRunRequest(BaseModel):
+    question: str
+    request_id: str | None = None
+
+
+class AssistantConfirmRequest(BaseModel):
+    confirmation_id: str
+    approve: bool
+    note: str = ""
 
 
 NODE_LABELS = {
@@ -168,6 +182,24 @@ def get_apply_service() -> ApplyService:
         retriever = HybridRetriever(p.settings, p.llm, p.vector_store, p.bm25, p.reranker)
         _apply_service = ApplyService(p.settings, p.llm, retriever)
     return _apply_service
+
+
+def get_assistant_service() -> AssistantService:
+    """工具助手：真实混合检索 + Function Calling + Postgres 审批/草稿存储（失败回退内存）。"""
+    global _assistant_service
+    if _assistant_service is None:
+        p = get_pipeline()
+        retriever = HybridRetriever(p.settings, p.llm, p.vector_store, p.bm25, p.reranker)
+        drafts = make_draft_store(p.settings.database_url)
+        approvals = make_approval_store(p.settings.database_url)
+        _assistant_service = AssistantService(
+            p.settings,
+            p.llm,
+            retriever,
+            approvals=approvals,
+            drafts=drafts,
+        )
+    return _assistant_service
 
 
 def _stream_apply(conv_id: str, question: str):
@@ -412,6 +444,54 @@ def apply_clear_api(conversation_id: str) -> dict:
     """退出/清除当前办事任务。"""
     get_apply_service().clear(conversation_id)
     return {"ok": True, "conversation_id": conversation_id}
+
+
+# ---------------- AI 工具助手（Function Calling / MCP + 人工审批） ----------------
+
+
+@app.post("/assistant/run")
+def assistant_run_api(req: AssistantRunRequest) -> dict:
+    """跑一次工具循环；遇到写操作返回 pending_confirmation，不自动执行。"""
+    question = (req.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="question 不能为空")
+    if len(question) > 1000:
+        raise HTTPException(status_code=400, detail="question 最长 1000 字")
+    request_id = (req.request_id or "").strip()
+    if len(request_id) > 120:
+        raise HTTPException(status_code=400, detail="request_id 最长 120 字符")
+    try:
+        return get_assistant_service().run(question, request_id or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"工具助手调用失败：{type(exc).__name__}: {exc}") from exc
+
+
+@app.post("/assistant/confirm")
+def assistant_confirm_api(req: AssistantConfirmRequest) -> dict:
+    """人工确认/拒绝审批单；重复确认幂等，拒绝永不执行写工具。"""
+    try:
+        result = get_assistant_service().confirm(
+            req.confirmation_id.strip(), bool(req.approve), (req.note or "").strip()
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"审批执行失败：{type(exc).__name__}: {exc}") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"审批单不存在：{req.confirmation_id}")
+    return result
+
+
+@app.get("/assistant/drafts")
+def assistant_drafts_api(limit: int = 50) -> dict:
+    """已确认的材料清单草稿列表。"""
+    return get_assistant_service().list_drafts(limit=limit)
+
+
+@app.get("/assistant/approvals")
+def assistant_approvals_api(limit: int = 30) -> dict:
+    """最近人工审批审计记录（pending/approved/rejected/failed/expired）。"""
+    return get_assistant_service().list_approvals(limit=limit)
 
 
 @app.post("/apply/{conversation_id}/precheck")

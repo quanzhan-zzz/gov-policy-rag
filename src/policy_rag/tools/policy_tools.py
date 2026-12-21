@@ -118,10 +118,11 @@ class DraftStore:
             draft["confirmed_at"] = time.time()
             return {"status": "confirmed", "draft": dict(draft)}
 
-    def list_drafts(self) -> list[dict]:
+    def list_drafts(self, limit: int | None = None) -> list[dict]:
         with self._lock:
             self._purge(self._clock())
-            return [dict(d) for d in self._by_token.values()]
+            rows = sorted((dict(d) for d in self._by_token.values()), key=lambda d: d["created_at"], reverse=True)
+            return rows[: max(1, int(limit))] if limit else rows
 
     def reset(self) -> None:
         with self._lock:
@@ -130,6 +131,16 @@ class DraftStore:
 
 
 _DRAFTS = DraftStore()
+
+
+def configure_draft_store(store) -> None:
+    """注入草稿存储实现（默认内存 DraftStore；API 运行时可切到 PostgresDraftStore）。"""
+    global _DRAFTS
+    _DRAFTS = store
+
+
+def get_draft_store():
+    return _DRAFTS
 
 
 def _dump(obj: Any) -> str:
