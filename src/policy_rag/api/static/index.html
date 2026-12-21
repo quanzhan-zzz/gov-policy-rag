@@ -401,6 +401,28 @@
   .pc-export button { border: 1px solid var(--line); background: #fff; color: #475569; font-size: 12px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font-family: inherit; }
   .pc-export button:hover { border-color: #a8c0ff; color: var(--primary); }
 
+  /* ---------- P1：原文定位 / 操作条 / 猜你想问 / 转人工 ---------- */
+  .stop-btn { flex: none; height: 40px; border: 1px solid #fecaca; background: #fff; color: #dc2626; font-size: 12px; font-weight: 700; padding: 0 12px; border-radius: 12px; cursor: pointer; font-family: inherit; }
+  .stop-btn:hover { background: #fef2f2; }
+  .source-loc { margin-left: auto; flex: none; font-size: 11px; color: var(--primary); cursor: pointer; padding-left: 8px; white-space: nowrap; }
+  .source-loc:hover { text-decoration: underline; }
+  .cite-loc { margin-left: 6px; font-size: 11px; color: var(--primary); cursor: pointer; white-space: nowrap; }
+  .cite-loc:hover { text-decoration: underline; }
+  .detail-chunk.hl { border-color: #93b4ff; background: #f5f9ff; box-shadow: 0 0 0 4px rgba(59, 130, 246, .16); }
+  .answer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .act-btn { border: 1px solid var(--line); background: #fff; color: #475569; font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer; font-family: inherit; }
+  .act-btn:hover { border-color: #a8c0ff; color: var(--primary); }
+  .suggestions { margin-top: 12px; }
+  .suggestions-title { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .suggestions-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .sugg-btn { border: 1px solid #c7d7fe; background: #f5f9ff; color: var(--primary); font-size: 12px; padding: 5px 11px; border-radius: 999px; cursor: pointer; font-family: inherit; text-align: left; line-height: 1.4; }
+  .sugg-btn:hover { background: var(--primary-soft); }
+  .handoff-card { margin-top: 12px; border: 1px solid #fde68a; background: #fffbeb; border-radius: 12px; padding: 10px 12px; font-size: 12.5px; color: #78350f; line-height: 1.65; }
+  .handoff-title { font-weight: 700; margin-bottom: 3px; }
+  .handoff-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .handoff-btn { border: 1px solid #fcd34d; background: #fff; color: #92400e; font-size: 12px; padding: 4px 11px; border-radius: 999px; cursor: pointer; text-decoration: none; font-family: inherit; }
+  .handoff-btn:hover { background: #fef3c7; }
+
   @media (max-width: 1280px) {
     .layout { grid-template-columns: minmax(0, 1fr) 392px; }
     .history-panel { display: none; }
@@ -453,6 +475,7 @@
       <div class="composer-wrap">
         <form class="composer" id="composer" autocomplete="off">
           <textarea id="input" rows="1" placeholder="问政策，或说「我想申请公租房 / 确认个体工商户信息」…"></textarea>
+          <button class="stop-btn" id="stopBtn" type="button" hidden>■ 停止</button>
           <button class="send-btn" id="sendBtn" type="submit" aria-label="发送">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7Z"/></svg>
           </button>
@@ -539,6 +562,8 @@
   const latencyPill = $('#latencyPill');
   const input = $('#input');
   const sendBtn = $('#sendBtn');
+  const stopBtn = $('#stopBtn');
+  let abortCtrl = null;
   const composer = $('#composer');
   const statusEl = $('#status');
   const statusText = $('#statusText');
@@ -676,6 +701,7 @@
             '<div class="source-head"><span class="source-num">' + c.index + '</span>' +
               '<span class="source-title">' + escapeHtml(c.title || c.doc_id) + '</span>' +
               (c.title && c.doc_id ? '<span class="source-doc">' + escapeHtml(c.doc_id) + '</span>' : '') +
+              '<span class="source-loc" data-doc="' + escapeHtml(c.doc_id || '') + '" data-chunk="' + escapeHtml(c.chunk_id || '') + '">查看原文 ›</span>' +
             '</div>' +
             (c.section ? '<div class="source-sec">' + escapeHtml(c.section) + '</div>' : '') +
             '<div class="source-snippet">' + escapeHtml(c.snippet || '') + '</div>' +
@@ -683,6 +709,25 @@
       }
       html += '</div>';
     }
+    if ((data.suggestions || []).length) {
+      html += '<div class="suggestions"><div class="suggestions-title">猜你想问</div><div class="suggestions-list">' +
+        data.suggestions.map((q) => '<button type="button" class="sugg-btn" data-sugg="' + escapeHtml(q) + '">' + escapeHtml(q) + '</button>').join('') +
+        '</div></div>';
+    }
+    if (data.refused || data.intent === 'out_of_scope') {
+      html += '<div class="handoff-card"><div class="handoff-title">没找到可靠依据，可以这样继续</div>' +
+        '<div>当前知识库只收录了 2 篇常州政策（公租房申请、个体工商户信息确认），未覆盖的问题建议拨打 <b>12345</b> 政务服务便民热线，或换个说法再问。</div>' +
+        '<div class="handoff-actions">' +
+          '<a class="handoff-btn" href="tel:12345">📞 拨打 12345</a>' +
+          '<button type="button" class="handoff-btn" data-handoff="copy">📋 复制问题</button>' +
+          '<button type="button" class="handoff-btn" data-handoff="kb">📚 查看已收录政策</button>' +
+        '</div></div>';
+    }
+    const canRegen = typeof asst.turnIndex === 'number' && asst.turnIndex === turnCount - 1;
+    html += '<div class="answer-actions">' +
+      '<button type="button" class="act-btn" data-act="copy">📋 复制回答</button>' +
+      (canRegen ? '<button type="button" class="act-btn" data-act="regen">↻ 重答</button>' : '') +
+      '</div>';
     html += '<div class="feedback-bar" data-fb></div>';
     asst.content.innerHTML = html;
 
@@ -701,6 +746,34 @@
         card.classList.add('active');
         const cite = asst.bubble.querySelector('.cite[data-idx="' + card.dataset.idx + '"]');
         if (cite) cite.classList.add('active');
+      });
+    });
+    asst.content.querySelectorAll('.source-loc').forEach((sp) => {
+      sp.addEventListener('click', (e) => { e.stopPropagation(); openCitationSource(sp.dataset.doc, sp.dataset.chunk); });
+    });
+    asst.content.querySelectorAll('[data-sugg]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (busy) return;
+        input.value = b.dataset.sugg;
+        autoGrow();
+        submit();
+      });
+    });
+    const hCopy = asst.content.querySelector('[data-handoff="copy"]');
+    if (hCopy) hCopy.addEventListener('click', async () => {
+      const ok = await copyText(asst.question || '');
+      toast(ok ? '已复制问题' : '复制失败，请手动选择', ok);
+    });
+    const hKb = asst.content.querySelector('[data-handoff="kb"]');
+    if (hKb) hKb.addEventListener('click', openDrawer);
+    asst.content.querySelectorAll('.answer-actions [data-act]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (b.dataset.act === 'copy') {
+          const ok = await copyText(data.answer || '');
+          toast(ok ? '已复制回答' : '复制失败，请手动选择', ok);
+        } else if (b.dataset.act === 'regen') {
+          regenerateAnswer(asst);
+        }
       });
     });
     renderFeedbackBar(asst.content.querySelector('.feedback-bar'), asst.turnIndex, data.feedback || null);
@@ -904,16 +977,17 @@
       const msgs = data.messages || [];
       let last = null;
       let lastAsst = null;
+      turnCount = msgs.length;
       msgs.forEach((m, i) => {
         appendUser(m.question);
         const asst = appendAssistant();
         asst.payload = m;
         asst.turnIndex = i;
+        asst.question = m.question || '';
         if (m.mode === 'apply') renderApplyAnswer(asst, m); else renderAnswer(asst, m);
         last = m;
         lastAsst = asst;
       });
-      turnCount = msgs.length;
       if (last) renderInspector(last); else renderInspectorEmpty();
       // 办事任务：快照里的 precheck_case_id 发生在该轮对话之后 → 合并后重渲染最后一张卡片，拉回上次预检结果
       if (last && last.mode === 'apply' && lastAsst) {
@@ -1019,7 +1093,7 @@
     kbListView.hidden = false;
   }
 
-  async function openDocDetail(docId) {
+  async function openDocDetail(docId, focusChunkId) {
     kbListView.hidden = true;
     kbDetailView.hidden = false;
     kbDetailView.innerHTML = '<div class="doc-empty"><span class="spinner" style="display:inline-block;vertical-align:middle;margin-right:8px;"></span>加载文档分块…</div>';
@@ -1035,7 +1109,7 @@
       if (data.expiry_date) push('失效 ' + data.expiry_date);
       push((data.chunks || []).length + ' 个分块');
       const items = (data.chunks || []).map((c, i) =>
-        '<div class="detail-chunk">' +
+        '<div class="detail-chunk" data-cid="' + escapeHtml(c.chunk_id || '') + '">' +
           '<div class="detail-chunk-head"><span class="n">' + (i + 1) + '</span>' +
             '<span class="sec">' + escapeHtml(c.section || '（无章节标题）') + '</span>' +
             '<span class="chars">' + (c.chars || 0) + ' 字</span></div>' +
@@ -1049,12 +1123,28 @@
         (items || '<div class="doc-empty">该文档没有分块</div>');
       const back = $('#detailBack');
       if (back) back.addEventListener('click', closeDocDetail);
+      if (focusChunkId) {
+        const target = Array.from(kbDetailView.querySelectorAll('.detail-chunk')).find((el) => el.dataset.cid === focusChunkId);
+        if (target) {
+          target.classList.add('hl');
+          setTimeout(() => target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60);
+        } else {
+          toast('未找到对应原文分块（文档可能已更新）', false);
+        }
+      }
     } catch (e) {
       kbDetailView.innerHTML = '<button class="detail-back" type="button" id="detailBack">← 返回知识库</button>' +
         '<div class="doc-empty">加载失败：' + escapeHtml(e.message || String(e)) + '</div>';
       const back = $('#detailBack');
       if (back) back.addEventListener('click', closeDocDetail);
     }
+  }
+
+  async function openCitationSource(docId, chunkId) {
+    const doc = docId || String(chunkId || '').split('#')[0];
+    if (!doc) { toast('缺少原文定位信息', false); return; }
+    openDrawer();
+    await openDocDetail(doc, chunkId);
   }
 
   async function deleteDoc(docId, title) {
@@ -1270,8 +1360,10 @@
     if (citations.length) {
       html += '<div class="pc-section"><div class="pc-section-title">政策依据（' + citations.length + '）</div><div class="pc-cites">';
       citations.forEach((c) => {
+        const docId = c.doc_id || String(c.chunk_id || '').split('#')[0];
         html += '<div>[' + c.ref + '] ' + escapeHtml(c.title || '') + (c.section ? ' · ' + escapeHtml(c.section) : '') +
-          (c.snippet ? ' — ' + escapeHtml(c.snippet.slice(0, 60)) + '…' : '') + '</div>';
+          (c.snippet ? ' — ' + escapeHtml(c.snippet.slice(0, 60)) + '…' : '') +
+          (c.chunk_id ? ' <span class="cite-loc" data-doc="' + escapeHtml(docId) + '" data-chunk="' + escapeHtml(c.chunk_id) + '">查看原文</span>' : '') + '</div>';
       });
       html += '</div></div>';
     }
@@ -1303,6 +1395,9 @@
 
     el.hidden = false;
     el.innerHTML = html;
+    el.querySelectorAll('.cite-loc').forEach((sp) => {
+      sp.addEventListener('click', (e) => { e.stopPropagation(); openCitationSource(sp.dataset.doc, sp.dataset.chunk); });
+    });
     const pcCopy = el.querySelector('[data-pc-copy]');
     if (pcCopy) pcCopy.addEventListener('click', async () => {
       const ok = await copyText(precheckToMarkdown(data));
@@ -1511,7 +1606,9 @@
         html += '<div class="apply-cites"><div class="apply-cites-title">政策依据（来自知识库原文）</div>';
         plan.citations.forEach((c) => {
           html += '<div class="apply-cite-row" data-ref="' + c.ref + '"><b>[' + c.ref + ']</b> ' + escapeHtml(c.title || '') +
-            (c.section ? ' · ' + escapeHtml(c.section) : '') + ' — ' + escapeHtml((c.snippet || '').slice(0, 56)) + '…</div>';
+            (c.section ? ' · ' + escapeHtml(c.section) : '') + ' — ' + escapeHtml((c.snippet || '').slice(0, 56)) + '…' +
+            (c.chunk_id ? ' <span class="cite-loc" data-doc="' + escapeHtml(c.doc_id || String(c.chunk_id).split('#')[0]) + '" data-chunk="' + escapeHtml(c.chunk_id) + '">查看原文</span>' : '') +
+            '</div>';
         });
         html += '</div>';
       }
@@ -1529,6 +1626,10 @@
         row.classList.add('active');
         row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       });
+    });
+
+    el.querySelectorAll('.cite-loc').forEach((sp) => {
+      sp.addEventListener('click', (e) => { e.stopPropagation(); openCitationSource(sp.dataset.doc, sp.dataset.chunk); });
     });
 
     // 导出方案（复制 / 下载 Markdown）
@@ -1598,10 +1699,16 @@
     html += '<div class="meta"><span class="badge blue">边聊边办</span>' +
       (apply.task ? '<span class="badge">' + escapeHtml(apply.task) + '</span>' : '') +
       (typeof data.latency_ms === 'number' ? '<span class="badge">耗时 ' + (data.latency_ms / 1000).toFixed(1) + 's</span>' : '') + '</div>' +
+      '<div class="answer-actions"><button type="button" class="act-btn" data-act="copy">📋 复制回答</button></div>' +
       '<div class="feedback-bar" data-fb></div>' +
       '<div class="apply-wrap"></div>';
     asst.content.innerHTML = html;
     renderApplyCard(asst.content.querySelector('.apply-wrap'), apply, { conversationId: conversationId });
+    const copyAct = asst.content.querySelector('.answer-actions [data-act="copy"]');
+    if (copyAct) copyAct.addEventListener('click', async () => {
+      const ok = await copyText(data.answer || '');
+      toast(ok ? '已复制回答' : '复制失败，请手动选择', ok);
+    });
     renderFeedbackBar(asst.content.querySelector('.feedback-bar'), asst.turnIndex, data.feedback || null);
     asst.content.querySelectorAll('.cite').forEach((c) => {
       c.addEventListener('click', () => {
@@ -1886,7 +1993,9 @@
     } else if (evt.type === 'done') {
       asst.streaming = false;
       asst.payload = evt;
-      if (typeof asst.turnIndex !== 'number') {
+      if (evt.regenerated) {
+        // 重答：原地替换同一轮，不新增轮次（turnIndex 不变）
+      } else if (typeof asst.turnIndex !== 'number') {
         asst.turnIndex = turnCount;
         turnCount += 1;
       }
@@ -1899,9 +2008,88 @@
       if (evt.mode === 'apply') renderApplyAnswer(asst, evt); else renderAnswer(asst, evt);
       renderInspector(evt);
       if (evt.mode === 'apply') loadTasks();
+      if (evt.regenerated) toast('已重新生成');
       scrollToBottom();
     } else if (evt.type === 'error') {
       renderError(asst, evt.message);
+    }
+  }
+
+  async function consumeStream(res, asst) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    let gotDone = false;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        for (const line of raw.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          let evt;
+          try { evt = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+          if (evt.type === 'done' || evt.type === 'error') gotDone = true;
+          handleEvent(evt, asst);
+        }
+      }
+    }
+    if (!gotDone) throw new Error('连接中断，未收到完整结果');
+  }
+
+  function markStopped(asst, wasRegen) {
+    asst.streaming = false;
+    if (asst.steps && asst.steps.length) renderSteps(asst, true);
+    const partial = (asst.streamText || '').trim();
+    const label = wasRegen ? '已停止重答（原回答仍保留在历史中）' : '已停止生成（本轮未写入历史）';
+    if (partial) {
+      asst.content.innerHTML = '<div class="answer">' + formatAnswer(partial) + '</div>' +
+        '<div class="meta"><span class="badge warn">' + escapeHtml(label) + '</span></div>';
+    } else {
+      asst.content.innerHTML = '<div class="meta"><span class="badge warn">' + escapeHtml(label) + '</span></div>';
+    }
+    toast(wasRegen ? '已停止重答' : '已停止生成');
+  }
+
+  async function regenerateAnswer(asst) {
+    if (busy) return;
+    if (typeof asst.turnIndex !== 'number' || asst.turnIndex !== turnCount - 1) {
+      toast('仅最后一轮回答可重答', false);
+      return;
+    }
+    busy = true;
+    sendBtn.disabled = true;
+    stopBtn.hidden = false;
+    abortCtrl = new AbortController();
+    asst.steps = [];
+    asst.stepsBox.innerHTML = '';
+    asst.streamText = '';
+    asst.streaming = false;
+    asst.content.innerHTML = '<div class="typing"><span></span><span></span><span></span></div>';
+    try {
+      const res = await fetch('/chat/regenerate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_id: conversationId, turn_index: asst.turnIndex }),
+        signal: abortCtrl.signal
+      });
+      if (!res.ok || !res.body) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || ('请求失败：HTTP ' + res.status));
+      }
+      await consumeStream(res, asst);
+    } catch (err) {
+      if (err && err.name === 'AbortError') markStopped(asst, true);
+      else renderError(asst, err && err.message ? err.message : String(err));
+    } finally {
+      busy = false;
+      sendBtn.disabled = false;
+      stopBtn.hidden = true;
+      abortCtrl = null;
+      input.focus();
     }
   }
 
@@ -1910,47 +2098,32 @@
     if (!q || busy) return;
     busy = true;
     sendBtn.disabled = true;
+    stopBtn.hidden = false;
+    abortCtrl = new AbortController();
     input.value = '';
     autoGrow();
     if (messagesEl.querySelector('.welcome')) messagesEl.innerHTML = '';
     appendUser(q);
     const asst = appendAssistant();
+    asst.question = q;
     renderInspectorLoading(q);
     try {
       const res = await fetch('/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: q, conversation_id: conversationId })
+        body: JSON.stringify({ question: q, conversation_id: conversationId }),
+        signal: abortCtrl.signal
       });
       if (!res.ok || !res.body) throw new Error('请求失败：HTTP ' + res.status);
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buf = '';
-      let gotDone = false;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let idx;
-        while ((idx = buf.indexOf('\n\n')) >= 0) {
-          const raw = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
-          for (const line of raw.split('\n')) {
-            if (!line.startsWith('data:')) continue;
-            let evt;
-            try { evt = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
-            if (evt.type === 'done') gotDone = true;
-            handleEvent(evt, asst);
-            if (evt.type === 'error') gotDone = true;
-          }
-        }
-      }
-      if (!gotDone) renderError(asst, '连接中断，未收到完整结果');
+      await consumeStream(res, asst);
     } catch (err) {
-      renderError(asst, err && err.message ? err.message : String(err));
+      if (err && err.name === 'AbortError') markStopped(asst, false);
+      else renderError(asst, err && err.message ? err.message : String(err));
     } finally {
       busy = false;
       sendBtn.disabled = false;
+      stopBtn.hidden = true;
+      abortCtrl = null;
       input.focus();
     }
   }
@@ -1961,6 +2134,7 @@
   }
 
   composer.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+  stopBtn.addEventListener('click', () => { if (abortCtrl) abortCtrl.abort(); });
   input.addEventListener('input', autoGrow);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {

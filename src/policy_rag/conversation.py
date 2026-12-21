@@ -73,23 +73,30 @@ class ConversationStore:
         return uuid.uuid4().hex
 
     # ---------------- 短历史（追问上下文） ----------------
-    def get_history(self, conversation_id: str | None) -> list[dict]:
+    def get_history(self, conversation_id: str | None, exclude_last: bool = False) -> list[dict]:
+        """最近 6 轮短历史；exclude_last=True 时去掉最后一轮（重答时避免用旧回答影响上下文）。"""
         if not conversation_id:
             return []
         if self._client is not None:
             try:
-                raw = self._client.lrange(KEY_PREFIX + conversation_id, -MAX_TURNS, -1)
+                start = -(MAX_TURNS + (1 if exclude_last else 0))
+                raw = self._client.lrange(KEY_PREFIX + conversation_id, start, -1)
                 out: list[dict] = []
                 for item in raw:
                     try:
                         out.append(json.loads(item))
                     except Exception:
                         continue
+                if exclude_last and out:
+                    out = out[:-1]
                 return out
             except Exception:
                 pass
         with self._lock:
-            return [dict(t) for t in self._mem.get(conversation_id, [])]
+            turns = self._mem.get(conversation_id, [])
+            if exclude_last:
+                turns = turns[:-1]
+            return [dict(t) for t in turns]
 
     # ---------------- 追加一轮（短历史 + 完整历史 + 元数据 + 索引） ----------------
     def append(
@@ -158,6 +165,63 @@ class ConversationStore:
                 old, _ = self._mem_meta.popitem(last=False)
                 self._mem.pop(old, None)
                 self._mem_full.pop(old, None)
+
+    # ---------------- 重答：原地替换最后一轮（不新增轮次） ----------------
+    def replace_last(
+        self,
+        conversation_id: str | None,
+        question: str,
+        answer: str,
+        payload: dict | None = None,
+    ) -> bool:
+        """把最后一轮的回答替换为新生成的结果（短历史 + 完整轮次 + updated_at）；会话不存在返回 False。"""
+        if not conversation_id:
+            return False
+        q = (question or "").strip()
+        short_turn = {"question": q[:300], "answer": (answer or "").strip()[:MAX_ANSWER_CHARS]}
+        full = dict(payload or {})
+        full["question"] = q
+        full["answer"] = (answer or "").strip()
+        now = time.time()
+        full["created_at"] = now
+        if self._client is not None:
+            try:
+                full_key = FULL_PREFIX + conversation_id
+                short_key = KEY_PREFIX + conversation_id
+                meta_key = META_PREFIX + conversation_id
+                if int(self._client.llen(full_key)) == 0:
+                    return False
+                short_len = int(self._client.llen(short_key))
+                pipe = self._client.pipeline()
+                pipe.lset(full_key, -1, json.dumps(full, ensure_ascii=False))
+                if short_len > 0:
+                    pipe.lset(short_key, -1, json.dumps(short_turn, ensure_ascii=False))
+                else:
+                    pipe.rpush(short_key, json.dumps(short_turn, ensure_ascii=False))
+                pipe.expire(full_key, self.ttl)
+                pipe.expire(short_key, self.ttl)
+                pipe.hset(meta_key, "updated_at", str(now))
+                pipe.expire(meta_key, self.ttl)
+                pipe.zadd(INDEX_KEY, {conversation_id: now})
+                pipe.execute()
+                return True
+            except Exception:
+                pass
+        with self._lock:
+            fulls = self._mem_full.get(conversation_id)
+            if not fulls:
+                return False
+            fulls[-1] = full
+            turns = self._mem.get(conversation_id)
+            if turns:
+                turns[-1] = short_turn
+            meta = self._mem_meta.get(conversation_id)
+            if meta is not None:
+                meta["updated_at"] = now
+            self._mem_full.move_to_end(conversation_id)
+            if meta is not None:
+                self._mem_meta.move_to_end(conversation_id)
+            return True
 
     # ---------------- 会话列表（按更新时间倒序） ----------------
     def list_conversations(self, limit: int = 30) -> list[dict]:

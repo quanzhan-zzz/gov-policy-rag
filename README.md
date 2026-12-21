@@ -1,6 +1,6 @@
 # 政务政策智能问答 RAG
 
-> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**。
+> 基于公开政策文件的 RAG 问答系统：LangGraph 工作流 + 向量/BM25 混合检索 + rerank + 引用溯源 + 评测驱动；同一代码库上扩展了 **边聊边办**（事项配置化：公租房申请 + 个体工商户信息确认；槽位收集 → 办事方案/办理指引 → 预检入口 → 我的办事/导出）与 **办事材料预检 Multi-Agent**（Supervisor 调度 + 子 Agent 协作 + interrupt 人工复核），并带**答案反馈闭环**；问答侧做了**引用原文定位、复制/重答/停止生成、猜你想问、拒答转人工出口**等体验增强。
 
 ## 架构
 
@@ -47,10 +47,11 @@ src/policy_rag/
 ├── documents.py         # 文档管理：后台上传入库（进度回调）+ 删除 + 重建 BM25
 ├── conversation.py      # ConversationStore：多轮会话历史（Redis LIST，TTL 7 天；不可用退内存）
 ├── feedback.py          # FeedbackStore：答案反馈（👍/👎 + 原因，HASH，TTL 7 天；统计）
+├── suggestions.py       # 猜你想问：按话题的确定性追问模板库（0 额外 LLM）
 ├── llm_cache.py         # LLMCache：normalize/rewrite 的 LLM JSON 缓存（Redis，TTL 24h；不可用退内存）
 ├── job_store.py         # JobStore：上传任务状态（Redis HASH，TTL 24h；不可用退内存）
 └── api/
-    ├── main.py          # FastAPI：/chat /chat/stream（自动路由）/apply（列表/快照/卡片内预检）/precheck（列表/复核）/feedback /documents*
+    ├── main.py          # FastAPI：/chat /chat/stream /chat/regenerate /apply（列表/快照/卡片内预检）/precheck（列表/复核）/feedback /documents*
     └── static/index.html  # 单文件前端（对话 + 两事项卡片 + 我的办事 + 反馈 + 导出 + 知识库 + 检索校验）
 scripts/
 ├── ingest.py            # 入库脚本（--dry-run 只分块）
@@ -58,7 +59,7 @@ scripts/
 ├── run_ablation.py      # 6 组消融实验 → data/eval/ablation/summary.md
 ├── run_precheck_eval.py # 预检 Multi-Agent 10 case 评测 → data/eval/precheck_report.md
 └── run_apply_eval.py    # 边聊边办 15 场景评测（两事项）→ data/eval/apply_report.md
-tests/                   # pytest 55 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/接口级 TestClient）
+tests/                   # pytest 62 个用例（图/分块/检索/会话/缓存/预检图/两事项/反馈/列表/猜你想问/重答/接口级 TestClient）
 data/
 ├── raw/                 # 放公开政策文件（pdf/docx/html/txt）
 ├── processed/           # chunks.jsonl / bm25.pkl（自动生成）
@@ -171,6 +172,10 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 - **边聊边办（两事项）**（同一个输入框；示例 chip 或输入「我想申请公租房」/「我想确认个体工商户信息」）：一次列出缺失槽位 → 补齐后生成**材料清单 / 办理路径 / 条件核对提示 / 时限 / 办理指引（办理地点·时间·咨询投诉电话）/ 政策原文引用**卡片；公租房可在卡片内上传材料（≤5 份、≤10MB）调 Multi-Agent 预检（写回快照、刷新可恢复）；个体工商户信息确认（政策原文办理材料表为空）显示「无需材料预检」并由接口拦截；可随时改口纠错、切换事项（办中说另一个事项自动清空重开）、问政策（任务保留）或说「不办了」退出（截图见下）
 - **我的办事 + 导出**（左栏「我的办事」标签）：聚合 `GET /apply`（办事任务）与 `GET /precheck`（预检单）按时间倒序展示事项/状态/进度 → 点办事任务恢复对话卡片，点预检单弹窗看完整报告；方案与预检报告支持**复制 Markdown / 下载 .md**；删会话时联动清理办事快照与反馈
 - **答案反馈**：每条回答（问答 / 办事）下方「👍 有帮助 / 👎 没帮助」+ 原因（答非所问·答案有误 / 引用错误 / 信息过时 / 其他）+ 备注 → `POST /feedback` 存 Redis，刷新回显；`GET /feedback/stats` 聚合好评率、原因分布、模式分布
+- **引用原文定位**：RAG 来源卡片、边聊边办方案引用、预检报告引用上的「查看原文 ›」→ 打开知识库抽屉跳到对应文档分块并**高亮居中**（`GET /documents/{id}` 分块详情）
+- **回答操作条**：每条回答「📋 复制回答 / ↻ 重答」——重答仅对**最后一轮政策问答**生效（`POST /chat/regenerate` 流式重生成、**原地替换**该轮、不新增轮次、清除旧反馈）；生成中输入区出现「■ 停止」，点击 `AbortController` 中断流并标「已停止生成（本轮未写入历史）」
+- **猜你想问**：回答下方 2–3 条追问（按话题确定性模板库，0 额外 LLM；剔除与原问题重复的），点击直接提问
+- **拒答转人工出口**：拒答 / 越界回答不装懂，显示转人工卡片：📞 拨打 12345、📋 复制问题、📚 查看已收录政策（打开知识库抽屉）
 - **办事材料预检**（右上角「材料预检」或 `/#precheck`，也可从边聊边办卡片内触发）：填写申请人自述 + 多选上传材料（PDF/DOCX/HTML/TXT/MD）→ 调 `POST /precheck` 跑 Multi-Agent 图 → 展示结论、材料清单（✓/✕ + 文件名）、申请条件（政策原文）、问题清单、下一步与引用；`awaiting_review` 时出现「通过 / 需补材料 / 驳回」+ 备注，提交后调 `POST /precheck/{id}/review` 恢复图并刷新为 `reviewed`（截图见下）
 - **知识库抽屉**（右上角「知识库」或 `/#kb`）：
   - **上传后台化 + 进度条**：`POST /documents/upload` 校验后立即返回 `202 + job_id`；解析 → 分块 → 分批本地向量化 → pgvector → 重建 BM25 在后台线程执行并上报 `progress/message`；前端每 350ms 轮询 `GET /documents/jobs/{job_id}` 显示进度条（保存 → 解析 → 分块 → 向量化 n/N → 写向量库 → 重建 BM25）
@@ -182,7 +187,8 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/chat` | 一次性问答，body `{question, conversation_id?}`；命中「边聊边办」意图（如「我想申请公租房」）或已有进行中任务时自动走办事图，返回 `mode=apply` + `apply` 卡片（否则返回 `citations`、`chunks` 等） |
-| POST | `/chat/stream` | SSE：`step` → `token` → `done`（RAG 可多轮 `regenerate`）；办事任务 `done` 带 `mode=apply` 与结构化 `apply` 卡片，`conversation_id` 同 RAG |
+| POST | `/chat/stream` | SSE：`step` → `token` → `done`（RAG 可多轮 `regenerate`）；办事任务 `done` 带 `mode=apply` 与结构化 `apply` 卡片，`conversation_id` 同 RAG；RAG `done` 带 `suggestions`（猜你想问） |
+| POST | `/chat/regenerate` | 重答（仅最后一轮政策问答）：body `{conversation_id, turn_index?}`；SSE `step → token → done`，`done` 带 `regenerated=true` / `turn_index`；**原地替换**该轮（不增轮次）并清除该轮反馈；非末轮 / 办事轮次 → 400，会话不存在 → 404 |
 | GET | `/` `/health` | 前端页面 / 健康检查 |
 | GET | `/conversations` | 对话历史列表（按更新时间倒序：`conversation_id / title / turns / updated_at`） |
 | GET | `/conversations/{id}` | 会话详情：完整轮次（question + answer + citations + chunks + intent + latency_ms …），刷新后恢复界面用 |
@@ -221,7 +227,25 @@ python scripts/ingest.py                   # 自动按模型取 dim（bge-small=
 
 ![从我的办事打开预检单](docs/my-tasks-precheck-preview.png)
 
+![引用原文定位](docs/cite-source-preview.png)
+
+![拒答转人工出口](docs/refused-handoff-preview.png)
+
 ![办事材料预检](docs/precheck-preview.png)
+
+## 问答体验增强（引用定位 · 操作条 · 猜你想问 · 转人工）
+
+| 功能 | 交互 | 实现要点 |
+|---|---|---|
+| **引用原文定位** | 来源卡片 / 方案引用 / 预检引用的「查看原文 ›」 | `openCitationSource(docId, chunkId)` → 打开知识库抽屉 → `openDocDetail(docId, focusChunkId)` 按 `data-cid` 找到分块 → `.detail-chunk.hl` 高亮并 `scrollIntoView` 居中；预检引用无 `doc_id` 时用 `chunk_id.split('#')[0]` 兼容 |
+| **复制 / 重答** | 每条回答下方「📋 复制回答 / ↻ 重答」 | 复制走 `navigator.clipboard` + `execCommand` 兜底；重答仅最后一轮政策问答：`POST /chat/regenerate` 用 `get_history(exclude_last=True)` 重新生成 → `ConversationStore.replace_last()` 同时 `LSET` 短历史 + 完整轮次（不增轮次）→ `FeedbackStore.clear_turn()` 清旧反馈；非末轮 / 办事轮次 400、会话不存在 404 |
+| **停止生成** | 生成中输入区「■ 停止」 | `AbortController` 中断 `/chat/stream` 或 `/chat/regenerate`；前端标「已停止生成（本轮未写入历史）」，被中止的流不会走到 `append`；重答被中止时原回答仍保留在历史中（刷新可恢复） |
+| **猜你想问** | 回答下方 2–3 个追问 chip | `suggestions.py` 确定性模板库（公租房 / 个体工商户 / 默认兜底），按问题 + 回答话题选 3 条，剔除与原问题相同 / 包含 / 字符重叠 ≥0.8 的候选；`_payload` 写入 `suggestions`（拒答 / 越界为空）；0 额外 LLM、可评测 |
+| **拒答转人工出口** | 拒答 / 越界回答下的黄色卡片 | `refused` 或 `intent=out_of_scope` 时渲染：📞 拨打 12345（`tel:`）、📋 复制问题、📚 查看已收录政策（打开知识库抽屉）；并说明当前知识库只收录 2 篇常州政策 |
+
+验证：
+- `pytest` **62 passed**（+7：`suggestions` 话题/去重/越界；`ConversationStore.replace_last / get_history(exclude_last)` 内存 + Redis 往返；`FeedbackStore.clear_turn`；`/chat/regenerate` 原地替换 / 上下文排除末轮 / 清旧反馈 / 400/404）
+- Playwright 实测（0 JS 错误）：查看原文高亮「办理材料」分块；复制回答（剪贴板 108 字）；点猜你想问发起追问；重答后轮数 2→2、回答变化、旧反馈清空；停止生成后历史轮数不变；拒答卡三按钮与刷新后恢复（handoff 1 / suggestions 2 / 仅末轮有重答按钮）
 
 ## 边聊边办（对话式办事引导）
 
@@ -484,6 +508,9 @@ flowchart TD
 - **热点计算走缓存、规则能定的不调 LLM**：方案引用分块与用户无关 → 进程内 TTL 缓存 + 文档变更回调失效；槽位抽取规则优先，纯发起指令/常见回答/社交句不调 LLM（首轮 1.93s → 25ms / 7.6ms）。
 - **事项配置化而不是 if/else 堆分支**：`matters.py` 里每个事项 = 槽位 + 规则抽取 + 方案生成 + 引用关键词 + 办理指引解析；`ApplyNodes`/`ApplyService` 保持通用，新增事项不改图与服务（已用第二事项「个体工商户信息确认」验证）。
 - **产品闭环靠反馈 + 我的办事**：反馈 HASH（谁/哪轮/原因）驱动 `feedback/stats`；`policyrag:apply:idx` / `policyrag:precheck:idx` 让办事记录可发现，删会话联动清理快照与反馈；导出把结果带到线下（Markdown 复制/下载）。
+- **重答是原地替换而不是追加**：同一问题重答不应在历史里多出一轮；`replace_last` 同时更新短历史（追问改写用）与完整轮次（界面恢复用），并清掉该轮旧反馈。
+- **停止生成宁可不落库也不存半截答案**：`AbortController` 断开流后该轮不写历史（UI 明确提示）；重答被中止时保留原回答，避免半截回答污染多轮上下文。
+- **猜你想问用确定性模板而不是再调一次 LLM**：追问必须“知识库真的能答”，模板库可枚举、可单测、零成本、零延迟；拒答/越界时不给猜测，直接给转人工出口。
 
 ## Roadmap
 
@@ -510,6 +537,10 @@ flowchart TD
 - [x] 答案反馈闭环（👍/👎 + 原因 + 备注，会话回显 + `/feedback/stats`）
 - [x] 我的办事列表（`/apply`、`/precheck` 索引 + 前端标签页）+ 方案/预检报告复制/下载 Markdown
 - [x] 办理指引卡（办理地点 / 办理时间 / 咨询投诉电话，从政策原文解析 + 引用）
+- [x] 引用原文定位（来源卡 / 方案引用 / 预检引用 → 知识库分块高亮居中）
+- [x] 回答操作条：复制 / 重答（`/chat/regenerate` 原地替换不增轮次、清旧反馈）/ 停止生成（AbortController）
+- [x] 猜你想问（确定性追问模板库，0 额外 LLM，拒答/越界不推荐）
+- [x] 拒答转人工出口（拨打 12345 / 复制问题 / 查看已收录政策）
 - [ ] 接入更多事项 / 地区（配置化新增）
 - [x] 边聊边办优化：规则快速通道（跳过 LLM）+ 方案引用缓存（文档变更自动失效）+ 预检结果写回快照（刷新可恢复）+ 复核备注 + 上传限额（5 份 / 10MB）
 - [x] 接口级测试（FastAPI TestClient：路由 / SSE / 预检写回 / 限额）+ 修复初始化覆盖 localStorage 导致刷新不恢复会话的 bug

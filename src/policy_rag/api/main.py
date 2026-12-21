@@ -20,6 +20,7 @@ from policy_rag.feedback import ALLOWED_REASONS, ALLOWED_VOTES, FeedbackStore
 from policy_rag.ingest.indexer import get_document, list_documents
 from policy_rag.pipeline import build_pipeline
 from policy_rag.retrieval.retriever import HybridRetriever
+from policy_rag.suggestions import suggest_followups
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -43,7 +44,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="政务政策问答 RAG · 边聊边办", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="政务政策问答 RAG · 边聊边办", version="0.5.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 _pipeline = None
 _precheck_service = None
@@ -134,16 +135,24 @@ def _payload(state: dict, t0: float) -> dict:
                 "bm25_rank": c.bm25_rank,
             }
         )
+    intent = state.get("intent", "")
+    refused = bool(state.get("refused", False))
+    suggestions = (
+        []
+        if (refused or intent == "out_of_scope")
+        else suggest_followups(state.get("question", ""), intent, state.get("answer", ""))
+    )
     return {
         "answer": state.get("answer", ""),
         "citations": state.get("citations", []),
         "grounded": state.get("grounded", False),
         "confidence": state.get("confidence", 0.0),
-        "intent": state.get("intent", ""),
+        "intent": intent,
         "filters": state.get("filters") or {},
         "rewritten_queries": state.get("rewritten_queries", []),
         "chunks": chunks,
-        "refused": state.get("refused", False),
+        "refused": refused,
+        "suggestions": suggestions,
         "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
 
@@ -270,6 +279,81 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
             "Connection": "keep-alive",
         },
     )
+
+
+
+class RegenerateRequest(BaseModel):
+    conversation_id: str
+    turn_index: int | None = None
+
+
+@app.post("/chat/regenerate")
+def chat_regenerate(req: RegenerateRequest) -> StreamingResponse:
+    """重答（仅最后一轮政策问答）：流式重新生成并原地替换该轮，不新增轮次；清除该轮旧反馈。"""
+    conv = _conversations.get_conversation(req.conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail=f"会话不存在：{req.conversation_id}")
+    msgs = conv.get("messages") or []
+    if not msgs:
+        raise HTTPException(status_code=400, detail="会话没有可重答的轮次")
+    idx = len(msgs) - 1 if req.turn_index is None else int(req.turn_index)
+    if idx != len(msgs) - 1:
+        raise HTTPException(status_code=400, detail="只支持重答最后一轮回答")
+    last = msgs[idx]
+    if str(last.get("mode") or "") == "apply":
+        raise HTTPException(status_code=400, detail="办事任务不支持重答，请直接继续对话补充信息")
+    question = str(last.get("question") or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="该轮缺少原始问题，无法重答")
+    graph = get_pipeline().graph
+    conv_id = req.conversation_id
+
+    def gen():
+        t0 = time.perf_counter()
+        state: dict = {"question": question}
+        try:
+            initial = {
+                "question": question,
+                "history": _conversations.get_history(conv_id, exclude_last=True),
+                "stream_tokens": True,
+            }
+            for mode, chunk in graph.stream(initial, stream_mode=["updates", "custom"]):
+                if mode == "custom":
+                    if isinstance(chunk, dict) and chunk.get("type") == "token" and chunk.get("delta"):
+                        yield _sse({"type": "token", "delta": chunk.get("delta", "")})
+                    continue
+                for node, delta in (chunk or {}).items():
+                    if not isinstance(delta, dict):
+                        continue
+                    state.update(delta)
+                    yield _sse(
+                        {
+                            "type": "step",
+                            "node": node,
+                            "label": NODE_LABELS.get(node, node),
+                            "detail": _step_detail(node, delta),
+                        }
+                    )
+            payload = _payload(state, t0)
+            payload["conversation_id"] = conv_id
+            payload["regenerated"] = True
+            payload["turn_index"] = idx
+            _conversations.replace_last(conv_id, question, state.get("answer", ""), payload)
+            _feedback.clear_turn(conv_id, idx)
+            yield _sse({"type": "done", **payload})
+        except Exception as exc:  # noqa: BLE001
+            yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
 
 
 # ---------------- 对话历史 ----------------

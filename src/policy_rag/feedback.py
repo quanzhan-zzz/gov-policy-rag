@@ -98,6 +98,21 @@ class FeedbackStore:
             rec = self._mem.get(key)
             return dict(rec) if rec else None
 
+    def clear_turn(self, conversation_id: str | None, turn_index: int) -> bool:
+        """清除某轮反馈（重答后旧反馈作废）。"""
+        if not conversation_id:
+            return False
+        key = self.field(conversation_id, turn_index)
+        removed = False
+        if self._client is not None:
+            try:
+                removed = bool(self._client.hdel(Records_KEY, key))
+            except Exception:
+                pass
+        with self._lock:
+            had = self._mem.pop(key, None) is not None
+        return removed or had
+
     def clear_conversation(self, conversation_id: str | None) -> int:
         if not conversation_id:
             return 0
