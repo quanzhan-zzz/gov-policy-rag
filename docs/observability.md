@@ -96,7 +96,7 @@ eval.item（run_eval.py）
 - `scripts/run_judge_calibration.py` 每条校准样本创建 `judge_calibration.item` trace，写 `judge.agreement`、`judge.score`、`judge.verdict`。
 - 用户反馈通过 `Tracer.score_trace(trace_id, "user.feedback", 1.0/0.0)` 回写；无 Langfuse 时追加本地 `kind=score` JSONL 行。
 - 人工复核流程：
-  1. `--prepare-review` 从 `data/eval/results.jsonl` 抽 20 条生成 CSV；
+  1. `--prepare-review` 从 `data/eval/results_120.jsonl` 抽 30 条生成 CSV（按 verdict 分层抽样）；
   2. 人工填 `human_verdict` / `human_reason` / `reviewer`；
   3. `--from-review-csv` 复算一致率、Cohen's kappa、混淆矩阵和逐类 F1。
 - 种子校准集：`data/eval/judge_calibration_cases.jsonl`，15 条，覆盖 correct/partial/wrong；当前基线报告 `data/eval/judge_calibration_report.md`。

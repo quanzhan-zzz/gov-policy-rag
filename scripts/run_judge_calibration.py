@@ -4,7 +4,7 @@
   # 1) 从真实评测结果生成待人工复核 CSV
   python scripts/run_judge_calibration.py --prepare-review \
     --results data/eval/results.jsonl --questions data/eval/questions.jsonl \
-    --review-out data/eval/manual_review.csv --sample 20
+    --review-out data/eval/manual_review.csv --sample 30
 
   # 2) 运行 LLM judge，对比 human_verdict，生成报告
   python scripts/run_judge_calibration.py \
@@ -36,6 +36,11 @@ from policy_rag.observability import get_tracer
 
 def _load_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _clean_text(value) -> str:
+    """CSV 多行字段去掉行尾空白，避免 diff 检查把模型回答中的空格当成尾随空格。"""
+    return "\n".join(line.rstrip() for line in str(value or "").strip().splitlines())
 
 
 def _parse_list(value) -> list:
@@ -116,6 +121,8 @@ def _prepare_review(
         "llm_verdict",
         "llm_reason",
         "slice",
+        "expected_behavior",
+        "difficulty",
         "trace_id",
         "human_verdict",
         "human_reason",
@@ -123,21 +130,23 @@ def _prepare_review(
         "reviewed_at",
     ]
     with review_out.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
+        writer = csv.DictWriter(f, fieldnames=fields, lineterminator="\n")
         writer.writeheader()
         for row in selected:
             q = qs.get(row["id"], {})
             writer.writerow(
                 {
                     "id": row["id"],
-                    "question": row.get("question") or q.get("question", ""),
-                    "gold_answer": q.get("gold_answer", ""),
+                    "question": _clean_text(row.get("question") or q.get("question", "")),
+                    "gold_answer": _clean_text(q.get("gold_answer", "")),
                     "key_points": json.dumps(q.get("key_points") or [], ensure_ascii=False),
                     "must_not": json.dumps(q.get("must_not") or [], ensure_ascii=False),
-                    "candidate_answer": row.get("answer", ""),
+                    "candidate_answer": _clean_text(row.get("answer", "")),
                     "llm_verdict": row.get("verdict", ""),
-                    "llm_reason": row.get("judge_reason", ""),
+                    "llm_reason": _clean_text(row.get("judge_reason", "")),
                     "slice": row.get("category") or q.get("category", ""),
+                    "expected_behavior": q.get("expected_behavior", ""),
+                    "difficulty": q.get("difficulty", ""),
                     "trace_id": row.get("trace_id", ""),
                     "human_verdict": "",
                     "human_reason": "",
@@ -223,7 +232,7 @@ def main() -> None:
     parser.add_argument("--results", default="data/eval/results.jsonl")
     parser.add_argument("--questions", default="data/eval/questions.jsonl")
     parser.add_argument("--review-out", default="data/eval/manual_review.csv")
-    parser.add_argument("--sample", type=int, default=20)
+    parser.add_argument("--sample", type=int, default=30)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 

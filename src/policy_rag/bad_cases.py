@@ -3,7 +3,7 @@
 数据流：
 - 输入：用户点踩反馈、拒答（refused）、grounded=false、judge 校准不一致；
 - 工作台：人工补 gold_answer / key_points / expected_behavior 后 promote；
-- 输出：`data/eval/promoted_questions.jsonl`（不污染 50 题基线，可用
+- 输出：`data/eval/promoted_questions.jsonl`（不污染基础评测集，可用
   `scripts/run_eval.py --include-promoted` 纳入回归）；
 - 决策：`bad_case_decisions.json` 持久化 pending/promoted/ignored 与快照。
 """

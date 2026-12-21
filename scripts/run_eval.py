@@ -27,18 +27,40 @@ from policy_rag.llm.client import LLMClient
 from policy_rag.observability import get_tracer
 from policy_rag.pipeline import build_pipeline
 
-# 没有走 refuse 分支、但正文自己说明"资料不足/无法回答"的，同样算拒答
+# 没有走 refuse 分支、但正文自己说明"资料不足/无法回答"的，同样算拒答。
+# 强拒答词看开头 100 字；软否定词只在整个回答很短且以否定开头时才算，避免把
+# 「是，办理材料表为空……未列明具体材料」这类实质回答误判为拒答。
 REFUSAL_MARKERS = (
     "无法回答", "无法确定", "无法提供", "无法判断", "不能确定",
-    "未找到", "没有找到", "未提及", "未列明", "资料中未", "资料未", "未涉及", "没有相关",
+    "未找到", "没有找到", "没有相关",
+)
+SOFT_REFUSAL_MARKERS = ("未提及", "未列明", "资料中未", "资料未", "未涉及")
+
+
+CLARIFY_MARKERS = (
+    "补充", "请明确", "请说明", "请问您", "具体事项", "哪项业务", "哪一个事项", "哪一项事项",
 )
 
 
 def looks_like_refusal(state: dict) -> bool:
+    """判断回答是否整体在拒答；避免把「A 有，B 资料未列明」这类实质回答误判为拒答。"""
     if state.get("refused"):
         return True
+    text = (state.get("answer") or "").strip()
+    if not text:
+        return False
+    head = text[:100]
+    if any(m in head for m in REFUSAL_MARKERS):
+        return True
+    stripped = text.lstrip(" -•")
+    return len(text) <= 80 and any(stripped.startswith(m) for m in SOFT_REFUSAL_MARKERS)
+
+
+def looks_like_clarification(state: dict) -> bool:
+    if state.get("intent") == "ambiguous":
+        return True
     text = state.get("answer") or ""
-    return any(m in text for m in REFUSAL_MARKERS)
+    return any(m in text for m in CLARIFY_MARKERS)
 
 
 def retrieval_metrics(retrieved_ids: list[str], gold_ids: list[str]) -> tuple[float, float]:
@@ -146,7 +168,7 @@ def _evaluate_item_body(pipeline, llm: LLMClient, item: dict) -> dict:
         verdict = "refuse_ok" if passed else "refuse_fail"
         score = 100.0 if passed else 0.0
     elif expected == "clarify":
-        passed = intent == "ambiguous" or "补充" in answer
+        passed = looks_like_clarification(state)
         verdict = "clarify_ok" if passed else "clarify_fail"
         score = 100.0 if passed else 0.0
     elif expected == "direct":
@@ -164,6 +186,7 @@ def _evaluate_item_body(pipeline, llm: LLMClient, item: dict) -> dict:
     return {
         "id": item["id"],
         "category": item.get("category", ""),
+        "difficulty": item.get("difficulty", "medium"),
         "question": item["question"],
         "expected_behavior": expected,
         "gold_chunks": len(gold_ids),
@@ -219,7 +242,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--out", default="data/eval/report.md")
     parser.add_argument("--results", default="", help="逐题结果 jsonl 路径（默认与 --out 同目录的 results.jsonl）")
-    parser.add_argument("--concurrency", type=int, default=1, help="并发评测线程数（默认 1；3 左右可把 50 题从 ~6 分钟压到 ~2 分钟）")
+    parser.add_argument("--concurrency", type=int, default=1, help="并发评测线程数（默认 1；3 左右可把 120 题压到几分钟）")
     parser.add_argument("--session-id", default="", help="Langfuse session_id（默认 eval-时间戳）")
     parser.add_argument("--include-promoted", action="store_true", help="合并 Bad Case 回流题 promoted_questions.jsonl")
     parser.add_argument("--promoted", default="data/eval/promoted_questions.jsonl")
@@ -351,6 +374,21 @@ def main() -> None:
         rr = [r["recall@k"] for r in rs if r["gold_chunks"] > 0]
         lines.append(
             f"| {cat} | {len(rs)} | {pct(mean(rr)) if rr else '-'} | "
+            f"{pct(sum(1 for r in rs if r['passed']) / len(rs))} | {mean([r['latency_ms'] for r in rs]):.0f}ms |"
+        )
+    lines.append("")
+
+    lines.append("## 难度分布\n")
+    lines.append("| 难度 | 题数 | Recall@K | 通过率 | 平均延迟 |")
+    lines.append("|---|---|---|---|---|")
+    by_diff: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        by_diff[str(r.get("difficulty") or "medium")].append(r)
+    for diff in sorted(by_diff, key=lambda x: {"easy": 0, "medium": 1, "hard": 2}.get(x, 9)):
+        rs = by_diff[diff]
+        rr = [r["recall@k"] for r in rs if r["gold_chunks"] > 0]
+        lines.append(
+            f"| {diff} | {len(rs)} | {pct(mean(rr)) if rr else '-'} | "
             f"{pct(sum(1 for r in rs if r['passed']) / len(rs))} | {mean([r['latency_ms'] for r in rs]):.0f}ms |"
         )
     lines.append("")

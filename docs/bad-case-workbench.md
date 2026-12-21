@@ -20,7 +20,7 @@ flowchart LR
     K --> D
 ```
 
-核心原则：**基础 50 题评测集不直接被线上反馈污染**。回流题单独落盘，评测时按 `id` 合并；重复 promote 幂等，不会反复追加同一题。
+核心原则：**基础 120 题评测集不直接被线上反馈污染**。回流题单独落盘，评测时按 `id` 合并；重复 promote 幂等，不会反复追加同一题。
 
 ## 2. 样本来源
 
@@ -64,12 +64,12 @@ pending ──promote──> promoted（写入评测集，幂等）
 |---|---|---|
 | `data/eval/bad_case_decisions.json` | 本地单机决策存储（原子替换写），记录状态、人工答案、快照 | 已忽略 |
 | `data/eval/promoted_questions.jsonl` | 回流评测题，一行一题 | 已忽略 |
-| `data/eval/questions.jsonl` | 50 题基线，不因线上反馈直接改动 | 跟踪 |
+| `data/eval/questions.jsonl` | 120 题基础评测集，不因线上反馈直接改动 | 跟踪 |
 
 运行回归：
 
 ```bash
-# 只跑 50 题基线
+# 只跑 120 题基础集
 .venv/bin/python scripts/run_eval.py
 
 # 基线 + 已回流题
@@ -86,7 +86,7 @@ pending ──promote──> promoted（写入评测集，幂等）
 
 **问题：线上答错了，为什么不能直接改 Prompt？**
 
-> 直接改 Prompt 只验证了一个样本，可能把原来 50 题里的其他题改坏，而且无法回滚。我的做法是把失败样本先进入 Bad Case 工作台：聚合点踩/拒答/grounded=false/judge 不一致 → 人工补 gold answer 和要点 → 写入单独的 promoted 评测集 → 用 `--include-promoted` 做回归；通过后再考虑改 Prompt、检索或模型配置。这样每次改动都有对照集和失败样本依据。
+> 直接改 Prompt 只验证了一个样本，可能把原来 120 题里的其他题改坏，而且无法回滚。我的做法是把失败样本先进入 Bad Case 工作台：聚合点踩/拒答/grounded=false/judge 不一致 → 人工补 gold answer 和要点 → 写入单独的 promoted 评测集 → 用 `--include-promoted` 做回归；通过后再考虑改 Prompt、检索或模型配置。这样每次改动都有对照集和失败样本依据。
 
 **问题：为什么用 JSON 文件而不是直接上数据库？**
 
