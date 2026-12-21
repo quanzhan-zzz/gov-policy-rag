@@ -549,3 +549,8 @@ flowchart TD
 - [ ] 预检 OCR（扫描件）+ 扩充真实材料评测集
 - [ ] Langfuse tracing 接入
 - [ ] 评测集扩充到 150 题 + 人工校准 LLM judge 一致率
+
+## 求职与面试准备
+
+- [docs/interview-prep-50.md](docs/interview-prep-50.md)：**AI / Agent 应用开发 50 题自测**——每题含参考答案、项目关联点、自评勾选（会讲 / 会写）；另附必背项目数字、诚实边界（Function Calling/MCP、微调、vLLM、PII 脱敏、OCR、checkpointer 外置等未做项）与 3 天冲刺安排。
+- 面试主打三件事：**评测驱动**（RAG 31/31、Recall@5 100%、MRR 0.935、6 组消融；预检 10/10；边聊边办 15/15）、**规则优先 + LLM 兜底**（预检从 4/10 收敛到 10/10、意图改写合并回滚 100%→93.5%）、**延迟优化**（首轮 1.93s→25ms/7.6ms；引用缓存命中 3.5ms/2.7ms）。
